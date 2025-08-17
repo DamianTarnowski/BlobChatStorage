@@ -1,0 +1,3 @@
+Hello Blob Storage!
+To jest test naszego prostego serwisu blob storage.
+Data: 2025-01-06 

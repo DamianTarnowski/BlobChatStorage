@@ -1,0 +1,71 @@
+@page "/chat/{ChatId}"
+@attribute [Authorize]
+@inject HttpClient Http
+@inject SignalRService Realtime
+
+<h3>Chat: @ChatId</h3>
+
+<div class="mb-2">
+    <Microsoft.AspNetCore.Components.Forms.InputFile OnChange="OnInputFileChange" />
+</div>
+
+<button class="btn btn-sm btn-secondary" @onclick="ReloadAsync">Odśwież listę</button>
+
+<ul class="mt-3">
+@foreach (var f in files)
+{
+    <li>
+        <a href="@($"/preview/{f.Id}")" target="_blank">@f.FileName</a>
+        <small>(@f.Size B)</small>
+    </li>
+}
+</ul>
+
+@code {
+    [Parameter] public string? ChatId { get; set; }
+    private List<FileDto> files = new();
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (!string.IsNullOrWhiteSpace(ChatId))
+        {
+            await Realtime.ConnectAsync();
+            await Realtime.JoinChatAsync(ChatId!);
+            Realtime.NewFileInChat += async (chat, _) =>
+            {
+                if (chat == ChatId) await ReloadAsync();
+            };
+            await ReloadAsync();
+        }
+    }
+
+    private async Task ReloadAsync()
+    {
+        if (string.IsNullOrWhiteSpace(ChatId)) return;
+        var resp = await Http.GetFromJsonAsync<List<FileDto>>($"/files/{ChatId}");
+        files = resp ?? new List<FileDto>();
+        StateHasChanged();
+    }
+
+    private async Task OnInputFileChange(Microsoft.AspNetCore.Components.Forms.InputFileChangeEventArgs e)
+    {
+        if (string.IsNullOrWhiteSpace(ChatId)) return;
+        var file = e.File;
+        if (file == null) return;
+        using var stream = file.OpenReadStream(long.MaxValue);
+        using var content = new MultipartFormDataContent
+        {
+            { new StreamContent(stream), "file", file.Name },
+            { new StringContent(ChatId!), "chatId" }
+        };
+        var resp = await Http.PostAsync("/upload", content);
+        if (resp.IsSuccessStatusCode)
+        {
+            await ReloadAsync();
+        }
+    }
+
+    private record FileDto(string Id, string FileName, long Size);
+}
+
+

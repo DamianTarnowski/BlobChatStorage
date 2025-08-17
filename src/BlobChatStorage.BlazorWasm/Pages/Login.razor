@@ -1,0 +1,25 @@
+@page "/login"
+@inject BlobChatStorage.BlazorWasm.Services.AuthService Auth
+@inject NavigationManager Nav
+
+<h3>Logowanie</h3>
+
+<EditForm Model="this" OnValidSubmit="HandleLogin">
+    <InputText @bind-Value="Email" placeholder="Email" />
+    <InputText @bind-Value="Password" type="password" placeholder="Hasło" />
+    <button>Zaloguj</button>
+</EditForm>
+
+@code {
+    public string Email { get; set; } = string.Empty;
+    public string Password { get; set; } = string.Empty;
+
+    private async Task HandleLogin()
+    {
+        var ok = await Auth.LoginAsync(Email, Password);
+        if (ok)
+            Nav.NavigateTo("/");
+    }
+}
+
+

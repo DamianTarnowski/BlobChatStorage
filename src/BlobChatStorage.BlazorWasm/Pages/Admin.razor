@@ -1,0 +1,85 @@
+@page "/admin"
+@attribute [Authorize]
+
+@using System.Net.Http.Json
+@inject HttpClient Http
+
+<h3>Admin: Dostępy do czatów</h3>
+
+<div class="mb-3">
+    <label class="form-label">UserId</label>
+    <input class="form-control" @bind-value="userId" />
+</div>
+<div class="mb-3">
+    <label class="form-label">ChatId</label>
+    <input class="form-control" @bind-value="chatId" />
+</div>
+
+<div class="d-flex gap-2">
+    <button class="btn btn-primary" @onclick="GrantAsync" disabled="@isBusy">Grant</button>
+    <button class="btn btn-danger" @onclick="RevokeAsync" disabled="@isBusy">Revoke</button>
+</div>
+
+@if (!string.IsNullOrEmpty(message))
+{
+    <div class="alert @messageClass mt-3">@message</div>
+}
+
+@code {
+    private string? userId;
+    private string? chatId;
+    private bool isBusy;
+    private string? message;
+    private string messageClass = "alert-info";
+
+    private async Task GrantAsync()
+    {
+        await CallAsync(HttpMethod.Post);
+    }
+
+    private async Task RevokeAsync()
+    {
+        await CallAsync(HttpMethod.Delete);
+    }
+
+    private async Task CallAsync(HttpMethod method)
+    {
+        message = null;
+        messageClass = "alert-info";
+        if (string.IsNullOrWhiteSpace(userId) || string.IsNullOrWhiteSpace(chatId))
+        {
+            message = "Uzupełnij UserId i ChatId";
+            messageClass = "alert-warning";
+            return;
+        }
+        isBusy = true;
+        try
+        {
+            var url = $"/admin/users/{Uri.EscapeDataString(userId!)}/chat-access/{Uri.EscapeDataString(chatId!)}";
+            using var req = new HttpRequestMessage(method, url);
+            var resp = await Http.SendAsync(req);
+            if (resp.IsSuccessStatusCode)
+            {
+                message = method == HttpMethod.Post ? "Grant OK" : "Revoke OK";
+                messageClass = "alert-success";
+            }
+            else
+            {
+                var body = await resp.Content.ReadAsStringAsync();
+                message = $"Błąd ({(int)resp.StatusCode}): {body}";
+                messageClass = "alert-danger";
+            }
+        }
+        catch (Exception ex)
+        {
+            message = ex.Message;
+            messageClass = "alert-danger";
+        }
+        finally
+        {
+            isBusy = false;
+        }
+    }
+}
+
+

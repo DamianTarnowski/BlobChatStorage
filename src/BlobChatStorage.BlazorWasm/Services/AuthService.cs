@@ -1,0 +1,121 @@
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Text.Json;
+using Microsoft.JSInterop;
+
+namespace BlobChatStorage.BlazorWasm.Services;
+
+public class AuthService
+{
+    private readonly HttpClient _http;
+    private readonly ITokenStore _store;
+    private readonly AuthStateProvider _authStateProvider;
+
+    public AuthService(HttpClient http, ITokenStore store, AuthStateProvider authStateProvider)
+    {
+        _http = http;
+        _store = store;
+        _authStateProvider = authStateProvider;
+    }
+
+    public async Task<bool> LoginAsync(string email, string password)
+    {
+        var resp = await _http.PostAsJsonAsync("/auth/login", new { email, password });
+        if (!resp.IsSuccessStatusCode) return false;
+        var json = await resp.Content.ReadAsStringAsync();
+        using var doc = JsonDocument.Parse(json);
+        var root = doc.RootElement;
+        var access = root.GetProperty("accessToken").GetString();
+        var refresh = root.GetProperty("refreshToken").GetString();
+        if (!string.IsNullOrEmpty(access))
+        {
+            await _store.SaveAsync(access, refresh);
+            _http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", access);
+            _authStateProvider.NotifyAuthChanged();
+            return true;
+        }
+        return false;
+    }
+
+    public async Task LogoutAsync()
+    {
+        var tokens = await _store.GetAsync();
+        if (!string.IsNullOrEmpty(tokens.refreshToken))
+        {
+            try { await _http.PostAsJsonAsync("/auth/logout", new { refreshToken = tokens.refreshToken }); } catch { }
+        }
+        await _store.ClearAsync();
+        _http.DefaultRequestHeaders.Authorization = null;
+        _authStateProvider.NotifyAuthChanged();
+    }
+}
+
+public interface ITokenStore
+{
+    Task SaveAsync(string accessToken, string? refreshToken);
+    Task<(string? accessToken, string? refreshToken)> GetAsync();
+    Task ClearAsync();
+}
+
+public class AuthorizationMessageHandler : DelegatingHandler
+{
+    private readonly ITokenStore _store;
+
+    public AuthorizationMessageHandler(ITokenStore store)
+    {
+        _store = store;
+    }
+
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        var (access, _) = await _store.GetAsync();
+        if (!string.IsNullOrWhiteSpace(access))
+        {
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", access);
+        }
+        return await base.SendAsync(request, cancellationToken);
+    }
+}
+
+public class LocalStorageTokenStore : ITokenStore
+{
+    private const string KeyAccess = "bcs_access";
+    private const string KeyRefresh = "bcs_refresh";
+    private readonly IJSRuntime _js;
+
+    public LocalStorageTokenStore(IJSRuntime js)
+    {
+        _js = js;
+    }
+
+    public Task SaveAsync(string accessToken, string? refreshToken)
+    {
+        return _js.InvokeVoidAsync("localStorage.setItem", new object?[] { KeyAccess, accessToken }).AsTask()
+            .ContinueWith(async _ =>
+            {
+                if (!string.IsNullOrEmpty(refreshToken))
+                    await _js.InvokeVoidAsync("localStorage.setItem", new object?[] { KeyRefresh, refreshToken });
+            }).Unwrap();
+    }
+
+    public Task<(string? accessToken, string? refreshToken)> GetAsync()
+    {
+        return Task.Run(async () =>
+        {
+            var access = await _js.InvokeAsync<string?>("localStorage.getItem", new object?[] { KeyAccess });
+            var refresh = await _js.InvokeAsync<string?>("localStorage.getItem", new object?[] { KeyRefresh });
+            return (access, refresh);
+        });
+    }
+
+    public Task ClearAsync()
+    {
+        return Task.Run(async () =>
+        {
+            await _js.InvokeVoidAsync("localStorage.removeItem", new object?[] { KeyAccess });
+            await _js.InvokeVoidAsync("localStorage.removeItem", new object?[] { KeyRefresh });
+        });
+    }
+}
+
+

@@ -1,0 +1,6 @@
+@BlobChatStorage.Api_HostAddress = http://localhost:5139
+
+GET {{BlobChatStorage.Api_HostAddress}}/weatherforecast/
+Accept: application/json
+
+###
