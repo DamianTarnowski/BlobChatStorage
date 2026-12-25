@@ -1,0 +1,57 @@
+@using System.Globalization
+@using BlobChatStorage.Core.Models
+
+<div class="meter">
+    <div class="meter-head">
+        <h2>@Title</h2>
+        <span aria-hidden="true">@Percent%</span>
+    </div>
+    <div class="meter-track" role="progressbar" aria-label="@Title" aria-valuemin="0" aria-valuemax="100"
+         aria-valuenow="@Progress.Percent.ToString("0.#", CultureInfo.InvariantCulture)"
+         aria-valuetext="@($"{Percent}%, {Progress.UploadedBytes} z {Progress.TotalBytes} B")">
+        @foreach (var cell in Cells())
+        {
+            <span class="@cell.Tone" aria-hidden="true"><i style="@($"width:{cell.Fill}%")"></i></span>
+        }
+    </div>
+    <div class="meter-legend">
+        <span>@Size(Progress.UploadedBytes) z @Size(Progress.TotalBytes)</span>
+        <span>Części @Progress.UploadedChunks.Length / @Plan.Count</span>
+    </div>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public TransferPlan Plan { get; set; } = default!;
+    [Parameter, EditorRequired] public TransferProgress Progress { get; set; } = default!;
+    [Parameter] public int? Sending { get; set; }
+    [Parameter] public string Title { get; set; } = "Postęp wysyłki";
+
+    private string Percent => Progress.Percent.ToString("0.#", CultureInfo.InvariantCulture).Replace('.', ',');
+
+    public static string Size(long bytes)
+    {
+        if (bytes < 1024) return $"{bytes} B";
+        var (unit, divisor) = bytes < 1024 * 1024 ? ("KiB", 1024d) : ("MiB", 1024d * 1024);
+        return (bytes / divisor).ToString("0.#", CultureInfo.InvariantCulture).Replace('.', ',') + " " + unit;
+    }
+
+    private IEnumerable<(string Tone, int Fill)> Cells()
+    {
+        var received = Progress.UploadedChunks.ToHashSet();
+        int cells = Math.Min(Plan.Count, 16);
+        for (int i = 0; i < cells; i++)
+        {
+            int from = i * Plan.Count / cells;
+            int to = (i + 1) * Plan.Count / cells;
+            long confirmed = 0, total = 0;
+            for (int part = from; part < to; part++)
+            {
+                var length = Plan.SizeOf(part);
+                total += length;
+                if (received.Contains(part)) confirmed += length;
+            }
+            var tone = Sending >= from && Sending < to ? "in-flight" : Progress.Complete ? "finished" : "";
+            yield return (tone, (int)Math.Round(100d * confirmed / total));
+        }
+    }
+}

@@ -4,9 +4,8 @@ using System.Net.Http;
 using System.Net.Http.Json;
 using System.Text.Json.Serialization;
 using System.Threading.Tasks;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.PixelFormats;
-using SixLabors.ImageSharp.Processing;
+using ImageMagick;
+using ImageMagick.Drawing;
 using Microsoft.AspNetCore.SignalR.Client;
 
 namespace BlobChatStorage.ConsoleTest
@@ -554,7 +553,7 @@ namespace BlobChatStorage.ConsoleTest
             return null;
         }
 
-        private static async Task<string> UploadFile(string token, string fileName, string fileContent)
+        private static async Task<string?> UploadFile(string token, string fileName, string fileContent)
         {
             _httpClient.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
 
@@ -590,7 +589,7 @@ namespace BlobChatStorage.ConsoleTest
 
             if (response.IsSuccessStatusCode)
             {
-                var files = await response.Content.ReadFromJsonAsync<System.Collections.Generic.List<object>>();
+                var files = await response.Content.ReadFromJsonAsync<System.Collections.Generic.List<object>>() ?? [];
                 Console.WriteLine($"Files in chat '{chatId}':");
                 foreach (var file in files)
                 {
@@ -654,8 +653,14 @@ namespace BlobChatStorage.ConsoleTest
             Console.WriteLine($"Compression delete: {deleteResp.StatusCode}");
         }
 
-        private static async Task RunChunkedUploadScenario(string token)
+        private static async Task RunChunkedUploadScenario(string? token)
         {
+            if (string.IsNullOrEmpty(token))
+            {
+                Console.WriteLine("Zaloguj się, aby rozpocząć ten scenariusz.");
+                return;
+            }
+
             _httpClient.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
 
             // Dane testowe 2.5 MB
@@ -756,40 +761,23 @@ namespace BlobChatStorage.ConsoleTest
             await RunStressScenario(userToken);
         }
 
-        private static async Task RunThumbnailScenario(string token)
+        private static async Task RunThumbnailScenario(string? token)
         {
+            if (string.IsNullOrEmpty(token))
+            {
+                Console.WriteLine("Zaloguj się, aby rozpocząć ten scenariusz.");
+                return;
+            }
+
             _httpClient.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
             var imagePath = FindFileUpwards("test_image.jpg");
             if (imagePath == null || !System.IO.File.Exists(imagePath))
             {
                 // Wygeneruj prosty obraz testowy (JPEG 400x300) bez zależności Drawing/Fonts
                 imagePath = System.IO.Path.Combine(System.IO.Directory.GetCurrentDirectory(), "test_image.jpg");
-                using var img = new Image<Rgba32>(400, 300);
-                img.ProcessPixelRows(accessor =>
-                {
-                    for (int y = 0; y < accessor.Height; y++)
-                    {
-                        var row = accessor.GetRowSpan(y);
-                        for (int x = 0; x < row.Length; x++)
-                        {
-                            // tło: jasny niebieski
-                            row[x] = new Rgba32(173, 216, 230);
-                        }
-                    }
-                });
-                // czerwony prostokąt 100x100 od (50,50)
-                img.ProcessPixelRows(accessor =>
-                {
-                    for (int y = 50; y < 150 && y < accessor.Height; y++)
-                    {
-                        var row = accessor.GetRowSpan(y);
-                        for (int x = 50; x < 150 && x < row.Length; x++)
-                        {
-                            row[x] = new Rgba32(255, 0, 0);
-                        }
-                    }
-                });
-                await img.SaveAsJpegAsync(imagePath);
+                using var img = new MagickImage(MagickColors.LightBlue, 400, 300);
+                new Drawables().FillColor(MagickColors.Red).Rectangle(50, 50, 149, 149).Draw(img);
+                await img.WriteAsync(imagePath, MagickFormat.Jpeg);
             }
 
             using var content = new MultipartFormDataContent();

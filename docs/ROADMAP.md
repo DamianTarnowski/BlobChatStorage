@@ -1,5 +1,7 @@
 # Blob Chat Storage - Kompletna Wizja Projektu
 
+**Materiał archiwalny.** Ta notatka dotyczy wcześniejszej wersji. Przed uruchomieniem projektu sprawdź [aktualną instrukcję](../README.pl.md) oraz [zakres testów](TESTING.md).
+
 ## Dlaczego Własny Serwis Blob to Świetna Decyzja
 
 **Przewaga konkurencyjna** - mamy pełną kontrolę nad optymalizacjami specyficznymi dla aplikacji czatowych.

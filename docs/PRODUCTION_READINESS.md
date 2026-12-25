@@ -1,5 +1,7 @@
 # Production Readiness Assessment 🚀
 
+**Materiał archiwalny.** Ta notatka dotyczy wcześniejszej wersji. Przed uruchomieniem projektu sprawdź [aktualną instrukcję](../README.pl.md) oraz [zakres testów](TESTING.md).
+
 ## ✅ Gotowość do użycia z Blazor WASM Chat
 
 ### Current Status: **PRODUCTION READY** 🎯

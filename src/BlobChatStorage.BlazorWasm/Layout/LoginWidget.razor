@@ -1,19 +1,23 @@
-@inject BlobChatStorage.BlazorWasm.Services.AuthService Auth
+@inject AuthService Auth
 @inject NavigationManager Nav
 
-<div class="mt-3 px-3">
-    <button class="btn btn-primary btn-sm" @onclick="GoLogin">Zaloguj</button>
-    <button class="btn btn-outline-secondary btn-sm ms-2" @onclick="Logout">Wyloguj</button>
-    <a class="btn btn-link btn-sm ms-2" href="/login">/login</a>
-  </div>
+<AuthorizeView>
+    <Authorized>
+        <button class="login" @onclick="LogoutAsync" disabled="@leaving">Wyloguj się</button>
+    </Authorized>
+    <NotAuthorized>
+        <a class="login" href="login">Zaloguj się</a>
+    </NotAuthorized>
+</AuthorizeView>
 
 @code {
-    private void GoLogin() => Nav.NavigateTo("/login");
-    private async Task Logout()
+    private bool leaving;
+
+    private async Task LogoutAsync()
     {
+        if (leaving) return;
+        leaving = true;
         await Auth.LogoutAsync();
-        Nav.NavigateTo("/");
+        Nav.NavigateTo("", forceLoad: true);
     }
 }
-
-

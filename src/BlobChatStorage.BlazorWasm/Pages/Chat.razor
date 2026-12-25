@@ -2,70 +2,148 @@
 @attribute [Authorize]
 @inject HttpClient Http
 @inject SignalRService Realtime
+@inject FileDownloads Downloads
+@implements IAsyncDisposable
 
-<h3>Chat: @ChatId</h3>
+<PageTitle>Załączniki · Blob Chat Storage</PageTitle>
 
-<div class="mb-2">
-    <Microsoft.AspNetCore.Components.Forms.InputFile OnChange="OnInputFileChange" />
+<h1>Załączniki czatu</h1>
+<p>@ChatId</p>
+
+<div class="mb-3">
+    <label for="chat-file" class="form-label">Dodaj plik do tej rozmowy</label>
+    <InputFile id="chat-file" class="form-control" disabled="@busy" OnChange="OnInputFileChange" />
 </div>
-
-<button class="btn btn-sm btn-secondary" @onclick="ReloadAsync">Odśwież listę</button>
-
-<ul class="mt-3">
-@foreach (var f in files)
+<button class="btn btn-primary" @onclick="ReloadAsync" disabled="@busy">Odśwież listę</button>
+@if (message is not null)
 {
-    <li>
-        <a href="@($"/preview/{f.Id}")" target="_blank">@f.FileName</a>
-        <small>(@f.Size B)</small>
-    </li>
+    <p role="status" class="mt-3">@message</p>
 }
+@if (files.Count == 0 && !busy)
+{
+    <p class="mt-3">W tym czacie nie ma jeszcze plików.</p>
+}
+<ul class="mt-3 list-group">
+    @foreach (var file in files)
+    {
+        <li @key="file.Id" class="list-group-item d-flex flex-wrap gap-2 align-items-center">
+            <span class="text-break">@file.FileName</span>
+            <small>@file.Size.ToString("N0") B</small>
+            <button type="button" class="btn btn-outline-primary ms-auto" disabled="@busy"
+                    @onclick="() => DownloadAsync(file)" aria-label="@($"Pobierz {file.FileName}")">Pobierz</button>
+        </li>
+    }
 </ul>
 
 @code {
     [Parameter] public string? ChatId { get; set; }
-    private List<FileDto> files = new();
+    private readonly CancellationTokenSource lifetime = new();
+    private List<FileDto> files = [];
+    private string? joined;
+    private string? message;
+    private bool busy;
+    private int revision;
 
-    protected override async Task OnInitializedAsync()
+    protected override void OnInitialized() => Realtime.NewFileInChat += OnNewFile;
+
+    protected override async Task OnParametersSetAsync()
     {
-        if (!string.IsNullOrWhiteSpace(ChatId))
+        if (joined == ChatId || string.IsNullOrWhiteSpace(ChatId)) return;
+        var previous = joined;
+        joined = ChatId;
+        files = [];
+        message = null;
+        try
         {
-            await Realtime.ConnectAsync();
-            await Realtime.JoinChatAsync(ChatId!);
-            Realtime.NewFileInChat += async (chat, _) =>
-            {
-                if (chat == ChatId) await ReloadAsync();
-            };
-            await ReloadAsync();
+            if (previous is not null) await Realtime.LeaveChatAsync(previous);
+            await Realtime.JoinChatAsync(joined);
         }
+        catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException or
+            Microsoft.AspNetCore.SignalR.HubException or OperationCanceledException)
+        {
+            message = "Automatyczne odświeżanie jest chwilowo niedostępne. Użyj przycisku odświeżania.";
+        }
+        await ReloadAsync();
+    }
+
+    private void OnNewFile(string chat, object? info)
+    {
+        if (lifetime.IsCancellationRequested || chat != ChatId) return;
+        _ = InvokeAsync(async () =>
+        {
+            await ReloadAsync();
+            if (!lifetime.IsCancellationRequested) StateHasChanged();
+        });
     }
 
     private async Task ReloadAsync()
     {
-        if (string.IsNullOrWhiteSpace(ChatId)) return;
-        var resp = await Http.GetFromJsonAsync<List<FileDto>>($"/files/{ChatId}");
-        files = resp ?? new List<FileDto>();
-        StateHasChanged();
-    }
-
-    private async Task OnInputFileChange(Microsoft.AspNetCore.Components.Forms.InputFileChangeEventArgs e)
-    {
-        if (string.IsNullOrWhiteSpace(ChatId)) return;
-        var file = e.File;
-        if (file == null) return;
-        using var stream = file.OpenReadStream(long.MaxValue);
-        using var content = new MultipartFormDataContent
+        if (string.IsNullOrWhiteSpace(ChatId) || lifetime.IsCancellationRequested) return;
+        var current = ++revision;
+        try
         {
-            { new StreamContent(stream), "file", file.Name },
-            { new StringContent(ChatId!), "chatId" }
-        };
-        var resp = await Http.PostAsync("/upload", content);
-        if (resp.IsSuccessStatusCode)
+            var list = await Http.GetFromJsonAsync<List<FileDto>>(
+                $"files/{Uri.EscapeDataString(ChatId)}", lifetime.Token);
+            if (current == revision) files = list ?? [];
+        }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+        catch (Exception ex) when (ex is HttpRequestException or System.Text.Json.JsonException or OperationCanceledException)
         {
-            await ReloadAsync();
+            if (current == revision) message = "Nie udało się odczytać listy plików.";
         }
     }
 
-    private record FileDto(string Id, string FileName, long Size);
+    private async Task OnInputFileChange(InputFileChangeEventArgs e)
+    {
+        if (busy || string.IsNullOrWhiteSpace(ChatId)) return;
+        var chat = ChatId;
+        var file = e.File;
+        busy = true;
+        message = null;
+        try
+        {
+            await using var stream = file.OpenReadStream(maxAllowedSize: file.Size, cancellationToken: lifetime.Token);
+            using var form = new MultipartFormDataContent();
+            using var body = new StreamContent(stream);
+            if (System.Net.Http.Headers.MediaTypeHeaderValue.TryParse(file.ContentType, out var type))
+                body.Headers.ContentType = type;
+            form.Add(body, "file", file.Name);
+            using var response = await Http.PostAsync($"upload?chatId={Uri.EscapeDataString(chat)}", form, lifetime.Token);
+            if (chat != ChatId) return;
+            if (!response.IsSuccessStatusCode)
+            {
+                message = "Serwer odrzucił plik. Sprawdź wielkość, format i dostęp do rozmowy.";
+                return;
+            }
+            message = "Zapisano plik.";
+            await ReloadAsync();
+        }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+        catch (Exception ex) when (ex is IOException or HttpRequestException or OperationCanceledException or JSException)
+        {
+            if (chat == ChatId) message = "Nie udało się przesłać pliku.";
+        }
+        finally { busy = false; }
+    }
+
+    private async Task DownloadAsync(FileDto file)
+    {
+        if (busy) return;
+        busy = true;
+        try { message = await Downloads.SaveAsync(file.Id, file.FileName, lifetime.Token); }
+        finally { busy = false; }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        Realtime.NewFileInChat -= OnNewFile;
+        lifetime.Cancel();
+        lifetime.Dispose();
+        if (joined is null) return;
+        try { await Realtime.LeaveChatAsync(joined); }
+        catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException or
+            Microsoft.AspNetCore.SignalR.HubException or OperationCanceledException) { }
+    }
+
+    private sealed record FileDto(string Id, string FileName, long Size);
 }
-
-

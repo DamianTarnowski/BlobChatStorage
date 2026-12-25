@@ -1,25 +1,54 @@
 @page "/login"
-@inject BlobChatStorage.BlazorWasm.Services.AuthService Auth
+@inject AuthService Auth
 @inject NavigationManager Nav
 
-<h3>Logowanie</h3>
+<PageTitle>Logowanie · Blob Chat Storage</PageTitle>
 
-<EditForm Model="this" OnValidSubmit="HandleLogin">
-    <InputText @bind-Value="Email" placeholder="Email" />
-    <InputText @bind-Value="Password" type="password" placeholder="Hasło" />
-    <button>Zaloguj</button>
-</EditForm>
+<section class="account">
+    <p class="eyebrow">Konto</p>
+    <h1>Zaloguj się</h1>
+    <form @onsubmit="LoginAsync" @onsubmit:preventDefault>
+        <label for="email">Adres e-mail</label>
+        <input id="email" name="email" class="form-control" type="email" autocomplete="username"
+               required @bind="email" disabled="@busy" />
+        <label for="password">Hasło</label>
+        <input id="password" name="password" class="form-control" type="password" autocomplete="current-password"
+               required @bind="password" disabled="@busy" />
+        @if (error is not null)
+        {
+            <p class="problem" role="alert">@error</p>
+        }
+        <button type="submit" class="send" disabled="@busy">@(busy ? "Logowanie…" : "Zaloguj się")</button>
+    </form>
+</section>
 
 @code {
-    public string Email { get; set; } = string.Empty;
-    public string Password { get; set; } = string.Empty;
+    private string email = string.Empty;
+    private string password = string.Empty;
+    private string? error;
+    private bool busy;
 
-    private async Task HandleLogin()
+    private async Task LoginAsync()
     {
-        var ok = await Auth.LoginAsync(Email, Password);
-        if (ok)
-            Nav.NavigateTo("/");
+        if (busy) return;
+        busy = true;
+        error = null;
+        try
+        {
+            if (await Auth.LoginAsync(email.Trim(), password))
+                Nav.NavigateTo("");
+            else
+                error = "Nie udało się zalogować. Sprawdź adres e-mail i hasło.";
+        }
+        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or JSException
+            or System.Text.Json.JsonException or KeyNotFoundException)
+        {
+            error = "Nie udało się połączyć z serwerem. Spróbuj ponownie.";
+        }
+        finally
+        {
+            password = string.Empty;
+            busy = false;
+        }
     }
 }
-
-

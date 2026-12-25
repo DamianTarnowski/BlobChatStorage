@@ -1,0 +1,105 @@
+@using System.Globalization
+@using BlobChatStorage.Core.Models
+@using Microsoft.AspNetCore.Components.Forms
+
+<section class="planner">
+    <p class="kicker">Kalkulator offline</p>
+    <h1>Podział pliku</h1>
+    <p>Wpisz rozmiary w bajtach lub wybierz plik. Kalkulator odczyta tylko jego rozmiar. Niczego nie wysyła.</p>
+
+    <div class="fields">
+        <label>Rozmiar pliku w B
+            <input inputmode="numeric" maxlength="19" @bind="total" @bind:event="oninput" @bind:after="Reset" />
+        </label>
+        <label>Rozmiar części w B
+            <input inputmode="numeric" maxlength="19" @bind="part" @bind:event="oninput" @bind:after="Reset" />
+        </label>
+    </div>
+    <div class="chooser">
+        <label class="disk">Użyj rozmiaru z dysku
+            <InputFile @key="fileRevision" aria-label="Użyj rozmiaru z dysku" OnChange="MeasureFile" />
+        </label>
+        <button type="button" class="link" @onclick="Example">Przywróć przykład</button>
+    </div>
+    @if (Plan is TransferPlan plan)
+    {
+        var progress = plan.Measure(receipts);
+        <section class="view">
+            <TransferMeter Plan="plan" Progress="progress" Title="Symulacja odbioru" />
+            <p class="summary" role="status">@Summary(plan, progress)</p>
+            @if (plan.Count <= 32)
+            {
+                <p id="help">Zaznacz części w dowolnej kolejności. Procent zależy od liczby odebranych bajtów.</p>
+                <div class="parts" role="group" aria-labelledby="help">
+                    @for (int i = 0; i < plan.Count; i++)
+                    {
+                        var index = i;
+                        <button type="button" aria-pressed="@(receipts.Contains(index) ? "true" : "false")"
+                                @onclick="() => Toggle(index)">
+                            Część @(index + 1) <strong>@plan.SizeOf(index) B</strong>
+                        </button>
+                    }
+                </div>
+            }
+            else
+            {
+                <p>Wybór pojedynczych części działa do 32 części. Przy większych plikach użyj przycisków poniżej.</p>
+            }
+            <div class="controls">
+                <button type="button" disabled="@receipts.Contains(plan.Count - 1)"
+                        @onclick="() => receipts.Add(plan.Count - 1)">Odbierz ostatnią</button>
+                <button type="button" disabled="@progress.Complete" @onclick="() => Receive(plan)">Odbierz resztę</button>
+                <button type="button" disabled="@(receipts.Count == 0)" @onclick="Reset">Wyczyść</button>
+            </div>
+        </section>
+    }
+    else if (Plan is TransferRefusal invalid)
+    {
+        <p role="alert" class="invalid">@invalid.Message</p>
+    }
+</section>
+
+@code {
+    private int fileRevision;
+    private string total = "7";
+    private string part = "3";
+    private readonly HashSet<int> receipts = [];
+
+    private PlanResult Plan =>
+        long.TryParse(total.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var bytes) &&
+        long.TryParse(part.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var chunk)
+            ? TransferPlan.Create(bytes, chunk)
+            : new TransferRefusal("number", "Podaj dwie dodatnie liczby całkowite w bajtach.");
+
+    private void MeasureFile(InputFileChangeEventArgs selection)
+    {
+        fileRevision++;
+        if (selection.FileCount != 1) return;
+        var example = total == "7" && part == "3";
+        total = selection.File.Size.ToString(CultureInfo.InvariantCulture);
+        if (example) part = TransferPlan.DefaultChunkSize.ToString(CultureInfo.InvariantCulture);
+        Reset();
+    }
+
+    private void Example()
+    {
+        total = "7";
+        part = "3";
+        Reset();
+    }
+
+    private static string Summary(TransferPlan plan, TransferProgress progress)
+    {
+        var missing = progress.TotalBytes - progress.UploadedBytes;
+        return missing == 0 ? $"Odebrano cały plik ({progress.TotalBytes} B)."
+            : $"Ostatnia część ma {plan.SizeOf(plan.Count - 1)} B. Do odebrania pozostało {missing} B.";
+    }
+
+    private void Toggle(int index)
+    {
+        if (!receipts.Remove(index)) receipts.Add(index);
+    }
+
+    private void Receive(TransferPlan plan) => receipts.UnionWith(Enumerable.Range(0, plan.Count));
+    private void Reset() => receipts.Clear();
+}

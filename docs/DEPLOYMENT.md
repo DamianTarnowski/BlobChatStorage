@@ -1,5 +1,7 @@
 # Deployment Guide (Production)
 
+**Materiał archiwalny.** Ta notatka dotyczy wcześniejszej wersji. Przed uruchomieniem projektu sprawdź [aktualną instrukcję](../README.pl.md) oraz [zakres testów](TESTING.md).
+
 ## Wymagania
 - .NET 9 Runtime/SDK
 - Reverse proxy (Nginx/Traefik) z TLS

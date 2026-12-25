@@ -2,9 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using BlobChatStorage.Core.Data;
 using BlobChatStorage.Core.Services;
 using BlobChatStorage.Core.Models;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.Formats.Png;
-using SixLabors.ImageSharp.Processing;
+using ImageMagick;
 
 namespace BlobChatStorage.Core.Tests.Services;
 
@@ -20,13 +18,13 @@ public class ThumbnailServiceTests : IDisposable
         var options = new DbContextOptionsBuilder<BlobDbContext>()
             .UseInMemoryDatabase(databaseName: Guid.NewGuid().ToString())
             .Options;
-        
+
         _context = new BlobDbContext(options);
-        
+
         // Setup temporary storage directory
         _tempStoragePath = Path.Combine(Path.GetTempPath(), "ThumbnailTestStorage", Guid.NewGuid().ToString());
         Directory.CreateDirectory(_tempStoragePath);
-        
+
         _service = new ThumbnailService(_context, _tempStoragePath);
     }
 
@@ -53,14 +51,13 @@ public class ThumbnailServiceTests : IDisposable
         // Arrange
         var blobId = "blob123";
         var fileName = "test.png";
-        
+
         // Create a test image (100x100 PNG)
         var imagePath = Path.Combine(_tempStoragePath, "test-image.png");
-        using (var image = new Image<SixLabors.ImageSharp.PixelFormats.Rgba32>(100, 100))
+        using (var image = new MagickImage(MagickColors.Red, 100, 100))
         {
             // Fill with red color for testing
-            image.Mutate(x => x.BackgroundColor(SixLabors.ImageSharp.Color.Red));
-            await image.SaveAsPngAsync(imagePath);
+            await image.WriteAsync(imagePath, MagickFormat.Png);
         }
 
         // Act
@@ -68,16 +65,16 @@ public class ThumbnailServiceTests : IDisposable
 
         // Assert
         Assert.Equal(3, thumbnails.Count);
-        
+
         var small = thumbnails.First(t => t.Size == ThumbnailSize.Small);
         var medium = thumbnails.First(t => t.Size == ThumbnailSize.Medium);
         var large = thumbnails.First(t => t.Size == ThumbnailSize.Large);
-        
+
         // Verify all thumbnails exist
         Assert.True(File.Exists(small.FilePath));
         Assert.True(File.Exists(medium.FilePath));
         Assert.True(File.Exists(large.FilePath));
-        
+
         // Verify sizes (100x100 image upscaled to target dimensions)
         Assert.Equal(150, small.Width);  // Upscaled to Small size (150px)
         Assert.Equal(150, small.Height);
@@ -85,10 +82,10 @@ public class ThumbnailServiceTests : IDisposable
         Assert.Equal(400, medium.Height);
         Assert.Equal(800, large.Width);  // Upscaled to Large size (800px)
         Assert.Equal(800, large.Height);
-        
+
         // Verify content type
         Assert.All(thumbnails, t => Assert.Equal("image/webp", t.ContentType));
-        
+
         // Verify database entries
         var dbThumbnails = await _context.Thumbnails.Where(t => t.BlobId == blobId).ToListAsync();
         Assert.Equal(3, dbThumbnails.Count);
@@ -100,13 +97,12 @@ public class ThumbnailServiceTests : IDisposable
         // Arrange
         var blobId = "blob123";
         var fileName = "small.png";
-        
+
         // Create a very small test image (50x50 PNG)
         var imagePath = Path.Combine(_tempStoragePath, "small-image.png");
-        using (var image = new Image<SixLabors.ImageSharp.PixelFormats.Rgba32>(50, 50))
+        using (var image = new MagickImage(MagickColors.Blue, 50, 50))
         {
-            image.Mutate(x => x.BackgroundColor(SixLabors.ImageSharp.Color.Blue));
-            await image.SaveAsPngAsync(imagePath);
+            await image.WriteAsync(imagePath, MagickFormat.Png);
         }
 
         // Act
@@ -115,7 +111,7 @@ public class ThumbnailServiceTests : IDisposable
         // Assert
         // Should still create 3 thumbnails but won't upscale
         Assert.Equal(3, thumbnails.Count);
-        
+
         var small = thumbnails.First(t => t.Size == ThumbnailSize.Small);
         // Service upscales images to target size
         Assert.Equal(150, small.Width);
@@ -128,13 +124,13 @@ public class ThumbnailServiceTests : IDisposable
         // Arrange
         var blobId = "blob123";
         var fileName = "test.png";
-        
+
         var imagePath = Path.Combine(_tempStoragePath, "test-image.png");
-        using (var image = new Image<SixLabors.ImageSharp.PixelFormats.Rgba32>(100, 100))
+        using (var image = new MagickImage(MagickColors.Transparent, 100, 100))
         {
-            await image.SaveAsPngAsync(imagePath);
+            await image.WriteAsync(imagePath, MagickFormat.Png);
         }
-        
+
         await _service.GenerateThumbnailsAsync(blobId, imagePath, fileName);
 
         // Act
@@ -165,13 +161,13 @@ public class ThumbnailServiceTests : IDisposable
         // Arrange
         var blobId = "blob123";
         var fileName = "test.png";
-        
+
         var imagePath = Path.Combine(_tempStoragePath, "test-image.png");
-        using (var image = new Image<SixLabors.ImageSharp.PixelFormats.Rgba32>(100, 100))
+        using (var image = new MagickImage(MagickColors.Transparent, 100, 100))
         {
-            await image.SaveAsPngAsync(imagePath);
+            await image.WriteAsync(imagePath, MagickFormat.Png);
         }
-        
+
         await _service.GenerateThumbnailsAsync(blobId, imagePath, fileName);
 
         // Act
@@ -191,13 +187,13 @@ public class ThumbnailServiceTests : IDisposable
         // Arrange
         var blobId = "blob123";
         var fileName = "test.png";
-        
+
         var imagePath = Path.Combine(_tempStoragePath, "test-image.png");
-        using (var image = new Image<SixLabors.ImageSharp.PixelFormats.Rgba32>(100, 100))
+        using (var image = new MagickImage(MagickColors.Transparent, 100, 100))
         {
-            await image.SaveAsPngAsync(imagePath);
+            await image.WriteAsync(imagePath, MagickFormat.Png);
         }
-        
+
         var thumbnails = await _service.GenerateThumbnailsAsync(blobId, imagePath, fileName);
 
         // Act
@@ -205,10 +201,10 @@ public class ThumbnailServiceTests : IDisposable
 
         // Assert
         Assert.True(result);
-        
+
         // Verify files are deleted
         Assert.All(thumbnails, thumbnail => Assert.False(File.Exists(thumbnail.FilePath)));
-        
+
         // Verify database entries are deleted
         var dbThumbnails = await _context.Thumbnails.Where(t => t.BlobId == blobId).ToListAsync();
         Assert.Empty(dbThumbnails);
@@ -233,7 +229,7 @@ public class ThumbnailServiceTests : IDisposable
         // Arrange
         var blobId = "blob123";
         var fileName = "fake.png";
-        
+
         // Create a fake image file (just text content)
         var fakePath = Path.Combine(_tempStoragePath, "fake-image.png");
         await File.WriteAllTextAsync(fakePath, "This is not an image!");
@@ -242,7 +238,7 @@ public class ThumbnailServiceTests : IDisposable
         // Note: The service may not throw InvalidImageContentException for invalid files,
         // it might return empty list or handle gracefully
         var result = await _service.GenerateThumbnailsAsync(blobId, fakePath, fileName);
-        
+
         // Should return empty list for invalid image files
         Assert.Empty(result);
     }
@@ -250,7 +246,7 @@ public class ThumbnailServiceTests : IDisposable
     public void Dispose()
     {
         _context.Dispose();
-        
+
         // Cleanup temporary files
         if (Directory.Exists(_tempStoragePath))
         {

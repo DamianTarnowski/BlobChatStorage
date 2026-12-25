@@ -2,9 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using BlobChatStorage.Core.Data;
 using BlobChatStorage.Core.Services;
 using BlobChatStorage.Core.Models;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.PixelFormats;
-using SixLabors.ImageSharp.Processing;
+using ImageMagick;
 
 namespace BlobChatStorage.Core.Tests.Services;
 
@@ -19,13 +17,13 @@ public class CompressionServiceTests : IDisposable
         var options = new DbContextOptionsBuilder<BlobDbContext>()
             .UseInMemoryDatabase(databaseName: Guid.NewGuid().ToString())
             .Options;
-        
+
         _context = new BlobDbContext(options);
-        
+
         // Setup temporary storage directory
         _tempStoragePath = Path.Combine(Path.GetTempPath(), "CompressionTestStorage", Guid.NewGuid().ToString());
         Directory.CreateDirectory(_tempStoragePath);
-        
+
         _service = new CompressionService(_context, _tempStoragePath);
     }
 
@@ -97,7 +95,7 @@ public class CompressionServiceTests : IDisposable
         Assert.True(File.Exists(result.FilePath));
         Assert.True(result.CompressedSize > 0);
         Assert.True(result.CompressionRatio > 0 && result.CompressionRatio <= 1);
-        Assert.Equal("ImageSharp", result.ProcessorUsed);
+        Assert.Equal("Magick.NET", result.ProcessorUsed);
     }
 
     [Fact]
@@ -166,7 +164,7 @@ public class CompressionServiceTests : IDisposable
         var blobId = "test-blob-6";
         var fileName1 = "test1.jpg";
         var fileName2 = "test2.txt";
-        
+
         var testImagePath = await CreateTestImageAsync(100, 100, fileName1);
         var testTextPath = Path.Combine(_tempStoragePath, fileName2);
         await File.WriteAllTextAsync(testTextPath, "Test content");
@@ -209,10 +207,10 @@ public class CompressionServiceTests : IDisposable
         // Arrange
         var blobId1 = "stats-blob-1";
         var blobId2 = "stats-blob-2";
-        
+
         var testImagePath1 = await CreateTestImageAsync(100, 100, "stats1.jpg");
         var testImagePath2 = await CreateTestImageAsync(150, 150, "stats2.png");
-        
+
         await _service.CompressAsync(blobId1, testImagePath1, "stats1.jpg");
         await _service.CompressAsync(blobId2, testImagePath2, "stats2.png");
 
@@ -231,18 +229,16 @@ public class CompressionServiceTests : IDisposable
     private async Task<string> CreateTestImageAsync(int width, int height, string fileName)
     {
         var filePath = Path.Combine(_tempStoragePath, fileName);
-        
-        using var image = new Image<Rgba32>(width, height);
-        image.Mutate(x => x.BackgroundColor(Color.LightBlue));
 
-        await image.SaveAsJpegAsync(filePath);
+        using var image = new MagickImage(MagickColors.LightBlue, (uint)width, (uint)height);
+        await image.WriteAsync(filePath, MagickFormat.Jpeg);
         return filePath;
     }
 
     public void Dispose()
     {
         _context.Dispose();
-        
+
         // Cleanup temporary files
         if (Directory.Exists(_tempStoragePath))
         {

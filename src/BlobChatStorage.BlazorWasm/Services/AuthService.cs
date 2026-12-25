@@ -20,13 +20,13 @@ public class AuthService
 
     public async Task<bool> LoginAsync(string email, string password)
     {
-        var resp = await _http.PostAsJsonAsync("/auth/login", new { email, password });
+        using var resp = await _http.PostAsJsonAsync("/auth/login", new { email, password });
         if (!resp.IsSuccessStatusCode) return false;
         var json = await resp.Content.ReadAsStringAsync();
         using var doc = JsonDocument.Parse(json);
         var root = doc.RootElement;
         var access = root.GetProperty("accessToken").GetString();
-        var refresh = root.GetProperty("refreshToken").GetString();
+        var refresh = root.TryGetProperty("refreshToken", out var value) ? value.GetString() : null;
         if (!string.IsNullOrEmpty(access))
         {
             await _store.SaveAsync(access, refresh);
@@ -88,34 +88,47 @@ public class LocalStorageTokenStore : ITokenStore
         _js = js;
     }
 
-    public Task SaveAsync(string accessToken, string? refreshToken)
+    public async Task SaveAsync(string accessToken, string? refreshToken)
     {
-        return _js.InvokeVoidAsync("localStorage.setItem", new object?[] { KeyAccess, accessToken }).AsTask()
-            .ContinueWith(async _ =>
-            {
-                if (!string.IsNullOrEmpty(refreshToken))
-                    await _js.InvokeVoidAsync("localStorage.setItem", new object?[] { KeyRefresh, refreshToken });
-            }).Unwrap();
+        try
+        {
+            if (string.IsNullOrEmpty(refreshToken))
+                await _js.InvokeVoidAsync("localStorage.removeItem", KeyRefresh);
+            else
+                await _js.InvokeVoidAsync("localStorage.setItem", KeyRefresh, refreshToken);
+            await _js.InvokeVoidAsync("localStorage.setItem", KeyAccess, accessToken);
+        }
+        catch (JSException ex)
+        {
+            throw new InvalidOperationException("Przeglądarka nie zapisała danych logowania.", ex);
+        }
     }
 
-    public Task<(string? accessToken, string? refreshToken)> GetAsync()
+    public async Task<(string? accessToken, string? refreshToken)> GetAsync()
     {
-        return Task.Run(async () =>
+        try
         {
-            var access = await _js.InvokeAsync<string?>("localStorage.getItem", new object?[] { KeyAccess });
-            var refresh = await _js.InvokeAsync<string?>("localStorage.getItem", new object?[] { KeyRefresh });
+            var access = await _js.InvokeAsync<string?>("localStorage.getItem", KeyAccess);
+            var refresh = await _js.InvokeAsync<string?>("localStorage.getItem", KeyRefresh);
             return (access, refresh);
-        });
+        }
+        catch (JSException)
+        {
+            // Local storage can be disabled. Public pages remain available.
+            return (null, null);
+        }
     }
 
-    public Task ClearAsync()
+    public async Task ClearAsync()
     {
-        return Task.Run(async () =>
+        try
         {
-            await _js.InvokeVoidAsync("localStorage.removeItem", new object?[] { KeyAccess });
-            await _js.InvokeVoidAsync("localStorage.removeItem", new object?[] { KeyRefresh });
-        });
+            await _js.InvokeVoidAsync("localStorage.removeItem", KeyAccess);
+            await _js.InvokeVoidAsync("localStorage.removeItem", KeyRefresh);
+        }
+        catch (JSException ex)
+        {
+            throw new InvalidOperationException("Przeglądarka nie usunęła danych logowania.", ex);
+        }
     }
 }
-
-

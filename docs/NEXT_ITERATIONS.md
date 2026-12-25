@@ -1,5 +1,7 @@
 # Następne Iteracje - Killer Features 🚀
 
+**Materiał archiwalny.** Ta notatka dotyczy wcześniejszej wersji. Przed uruchomieniem projektu sprawdź [aktualną instrukcję](../README.pl.md) oraz [zakres testów](TESTING.md).
+
 ## Status: Production-Ready Core ✅
 **Aktualny stan:** Mamy solid foundation z 59 testami przechodzącymi, compression pipeline, SignalR real-time, i wszystkie core features działające.
 

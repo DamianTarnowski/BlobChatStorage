@@ -1,13 +1,14 @@
 using Microsoft.AspNetCore.SignalR.Client;
-using Microsoft.AspNetCore.Components;
 
 namespace BlobChatStorage.BlazorWasm.Services;
 
-public class SignalRService : IAsyncDisposable
+public sealed class SignalRService(HttpClient http, ITokenStore store) : IAsyncDisposable
 {
-    private readonly NavigationManager _nav;
-    private readonly ITokenStore _store;
+    private readonly SemaphoreSlim _transition = new(1, 1);
+    private readonly HashSet<string> _chats = [];
+    private readonly HashSet<string> _uploads = [];
     private HubConnection? _hub;
+    private bool _disposed;
 
     public event Action<string, int, int, double>? ChunkProgress;
     public event Action<string>? UploadFinalizing;
@@ -17,70 +18,102 @@ public class SignalRService : IAsyncDisposable
     public event Action<string, object[]?>? ThumbnailsGenerated;
     public event Action<string, object?>? NewFileInChat;
 
-    public SignalRService(NavigationManager nav, ITokenStore store)
+    private HubConnection Create()
     {
-        _nav = nav;
-        _store = store;
-    }
-
-    public async Task ConnectAsync()
-    {
-        if (_hub != null && _hub.State == HubConnectionState.Connected) return;
-        var baseUri = new Uri(new Uri(_nav.BaseUri), "uploadHub");
-        _hub = new HubConnectionBuilder()
-            .WithUrl(baseUri, async options =>
+        var url = new Uri(http.BaseAddress!, "uploadHub");
+        var hub = new HubConnectionBuilder()
+            .WithUrl(url, options =>
             {
-                var (access, _) = await _store.GetAsync();
-                if (!string.IsNullOrEmpty(access))
-                {
-                    options.AccessTokenProvider = () => Task.FromResult<string?>(access);
-                }
+                options.AccessTokenProvider = async () => (await store.GetAsync()).accessToken;
             })
             .WithAutomaticReconnect()
             .Build();
 
-        _hub.On<string, int, int, double>("OnChunkUploaded", (uploadId, chunkNumber, totalChunks, progress) => ChunkProgress?.Invoke(uploadId, chunkNumber, totalChunks, progress));
-        _hub.On<string>("OnUploadFinalizing", uploadId => UploadFinalizing?.Invoke(uploadId));
-        _hub.On<string, string, string>("OnUploadCompleted", (uploadId, blobId, fileName) => UploadCompleted?.Invoke(uploadId, blobId, fileName));
-        _hub.On<string, string>("OnUploadFailed", (uploadId, error) => UploadFailed?.Invoke(uploadId, error));
-        _hub.On<string>("OnUploadCancelled", uploadId => UploadCancelled?.Invoke(uploadId));
-        _hub.On<string, object[]?>("OnThumbnailsGenerated", (blobId, thumbs) => ThumbnailsGenerated?.Invoke(blobId, thumbs));
-        _hub.On<string, object?>("OnNewFileInChat", (chatId, info) => NewFileInChat?.Invoke(chatId, info));
-
-        await _hub.StartAsync();
+        hub.On<string, int, int, double>("OnChunkUploaded", (uploadId, chunkNumber, totalChunks, progress) => ChunkProgress?.Invoke(uploadId, chunkNumber, totalChunks, progress));
+        hub.On<string>("OnUploadFinalizing", uploadId => UploadFinalizing?.Invoke(uploadId));
+        hub.On<string, string, string>("OnUploadCompleted", (uploadId, blobId, fileName) => UploadCompleted?.Invoke(uploadId, blobId, fileName));
+        hub.On<string, string>("OnUploadFailed", (uploadId, error) => UploadFailed?.Invoke(uploadId, error));
+        hub.On<string>("OnUploadCancelled", uploadId => UploadCancelled?.Invoke(uploadId));
+        hub.On<string, object[]?>("OnThumbnailsGenerated", (blobId, thumbs) => ThumbnailsGenerated?.Invoke(blobId, thumbs));
+        hub.On<string, object?>("OnNewFileInChat", (chatId, info) => NewFileInChat?.Invoke(chatId, info));
+        hub.Reconnected += _ => RestoreGroupsAsync(hub);
+        return hub;
     }
 
-    public async Task JoinChatAsync(string chatId)
+    private async Task RestoreGroupsAsync(HubConnection hub)
     {
-        await EnsureConnectedAsync();
-        await _hub!.InvokeAsync("JoinChatGroup", chatId);
+        await _transition.WaitAsync();
+        try
+        {
+            if (_disposed || hub != _hub) return;
+            foreach (var chat in _chats)
+                await hub.InvokeAsync("JoinChatGroup", chat);
+            foreach (var upload in _uploads)
+                await hub.InvokeAsync("JoinUploadGroup", upload);
+        }
+        finally { _transition.Release(); }
     }
 
-    public async Task LeaveChatAsync(string chatId)
+    public Task ConnectAsync() => ChangeAsync(null);
+
+    public Task JoinChatAsync(string chatId) => ChangeAsync(new("JoinChatGroup", chatId, _chats));
+
+    public Task JoinUploadAsync(string uploadId) => ChangeAsync(new("JoinUploadGroup", uploadId, _uploads));
+
+    public Task LeaveChatAsync(string chatId) => LeaveAsync(new("LeaveChatGroup", chatId, _chats));
+
+    public Task LeaveUploadAsync(string uploadId) => LeaveAsync(new("LeaveUploadGroup", uploadId, _uploads));
+
+    private async Task LeaveAsync(GroupCommand command)
     {
-        if (_hub != null)
-            await _hub.InvokeAsync("LeaveChatGroup", chatId);
+        await _transition.WaitAsync();
+        try
+        {
+            if (command.Groups.Remove(command.Id) && _hub is { State: HubConnectionState.Connected } hub)
+                await hub.InvokeAsync(command.Method, command.Id);
+        }
+        finally { _transition.Release(); }
     }
 
-    public async Task JoinUploadAsync(string uploadId)
-    {
-        await EnsureConnectedAsync();
-        await _hub!.InvokeAsync("JoinUploadGroup", uploadId);
-    }
+    private sealed record GroupCommand(string Method, string Id, HashSet<string> Groups);
 
-    private async Task EnsureConnectedAsync()
+    private async Task ChangeAsync(GroupCommand? command)
     {
-        if (_hub == null || _hub.State != HubConnectionState.Connected)
-            await ConnectAsync();
+        await _transition.WaitAsync();
+        try
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            var hub = _hub ??= Create();
+            if (hub.State == HubConnectionState.Disconnected)
+            {
+                await hub.StartAsync();
+                foreach (var chat in _chats)
+                    await hub.InvokeAsync("JoinChatGroup", chat);
+                foreach (var upload in _uploads)
+                    await hub.InvokeAsync("JoinUploadGroup", upload);
+            }
+            if (command is null || command.Groups.Contains(command.Id)) return;
+            if (hub.State == HubConnectionState.Connected)
+                await hub.InvokeAsync(command.Method, command.Id);
+            command.Groups.Add(command.Id);
+        }
+        finally { _transition.Release(); }
     }
 
     public async ValueTask DisposeAsync()
     {
-        if (_hub != null)
+        HubConnection? hub;
+        await _transition.WaitAsync();
+        try
         {
-            await _hub.DisposeAsync();
+            if (_disposed) return;
+            _disposed = true;
+            hub = _hub;
+            _hub = null;
+            _chats.Clear();
+            _uploads.Clear();
         }
+        finally { _transition.Release(); }
+        if (hub is not null) await hub.DisposeAsync();
     }
 }
-
-

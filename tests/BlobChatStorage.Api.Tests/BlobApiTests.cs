@@ -1,16 +1,15 @@
-using Microsoft.AspNetCore.Mvc.Testing;
 using System.Text.Json;
 using System.Text;
 using System.Net;
 
 namespace BlobChatStorage.Api.Tests;
 
-public class BlobApiTests : IClassFixture<WebApplicationFactory<Program>>
+public class BlobApiTests : IClassFixture<BlobApiFactory>
 {
-    private readonly WebApplicationFactory<Program> _factory;
+    private readonly BlobApiFactory _factory;
     private readonly HttpClient _client;
 
-    public BlobApiTests(WebApplicationFactory<Program> factory)
+    public BlobApiTests(BlobApiFactory factory)
     {
         _factory = factory;
         _client = _factory.CreateClient();
@@ -81,6 +80,7 @@ public class BlobApiTests : IClassFixture<WebApplicationFactory<Program>>
         var listResp = await _client.GetAsync($"/files/{chatId}");
         listResp.EnsureSuccessStatusCode();
         var listJson = await listResp.Content.ReadAsStringAsync();
+        Assert.False(string.IsNullOrEmpty(blobId));
         Assert.DoesNotContain(blobId, listJson);
 
         // Download should 404
@@ -131,6 +131,7 @@ public class BlobApiTests : IClassFixture<WebApplicationFactory<Program>>
         var listResp = await _client.GetAsync($"/files/{chatId}");
         listResp.EnsureSuccessStatusCode();
         var listJson = await listResp.Content.ReadAsStringAsync();
+        Assert.False(string.IsNullOrEmpty(blobId));
         Assert.DoesNotContain(blobId, listJson);
 
         // Download 404
@@ -157,7 +158,7 @@ public class BlobApiTests : IClassFixture<WebApplicationFactory<Program>>
     {
         // Login admin to get JWT
         var loginPayload = new { Email = "admin@demo.com", Password = "admin123" };
-        var loginResp = await _client.PostAsync("/auth/login", new StringContent(JsonSerializer.Serialize(loginPayload), Encoding.UTF8, "application/json"));
+        using var loginResp = await _factory.LoginAsync(_client, loginPayload.Password, administrator: true);
         loginResp.EnsureSuccessStatusCode();
         var loginJson = await loginResp.Content.ReadAsStringAsync();
         var loginRoot = JsonDocument.Parse(loginJson).RootElement;
@@ -208,7 +209,7 @@ public class BlobApiTests : IClassFixture<WebApplicationFactory<Program>>
     {
         // Login user
         var loginPayload = new { Email = "user@demo.com", Password = "user123" };
-        var loginResp = await _client.PostAsync("/auth/login", new StringContent(JsonSerializer.Serialize(loginPayload), Encoding.UTF8, "application/json"));
+        using var loginResp = await _factory.LoginAsync(_client, loginPayload.Password, administrator: false);
         loginResp.EnsureSuccessStatusCode();
         var loginJson = await loginResp.Content.ReadAsStringAsync();
         var loginRoot = JsonDocument.Parse(loginJson).RootElement;
@@ -279,7 +280,7 @@ public class BlobApiTests : IClassFixture<WebApplicationFactory<Program>>
     {
         // Login admin
         var loginPayload = new { Email = "admin@demo.com", Password = "admin123" };
-        var loginResp = await _client.PostAsync("/auth/login", new StringContent(JsonSerializer.Serialize(loginPayload), Encoding.UTF8, "application/json"));
+        using var loginResp = await _factory.LoginAsync(_client, loginPayload.Password, administrator: true);
         loginResp.EnsureSuccessStatusCode();
         var loginJson = await loginResp.Content.ReadAsStringAsync();
         var loginRoot = JsonDocument.Parse(loginJson).RootElement;

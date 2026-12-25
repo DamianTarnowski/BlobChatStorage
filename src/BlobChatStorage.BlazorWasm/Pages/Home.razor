@@ -1,7 +1,157 @@
-﻿@page "/"
+@page "/"
+@using BlobChatStorage.UI
+@using BlobChatStorage.BlazorWasm.Services
 
-<PageTitle>Home</PageTitle>
+<PageTitle>Wyślij plik · Blob Chat Storage</PageTitle>
 
-<h1>Hello, world!</h1>
+<div class="dispatch">
+    <header class="horizon">
+        <div>
+            <p class="eyebrow">Przesyłanie plików</p>
+            <h1>Wyślij plik w częściach</h1>
+            <p>Możesz przerwać wysyłkę i wrócić do niej później. Serwer zapamięta każdą odebraną część.</p>
+        </div>
+        <img src="_content/BlobChatStorage.UI/flight.svg" alt="" width="580" height="232" />
+    </header>
 
-Welcome to your new app.
+    <section class="transfer-sheet" aria-label="Transfer pliku">
+        <div class="source">
+            <div class="section-title">
+                <h2>@(Done ? "Wysłany plik" : "Plik do wysłania")</h2>
+                @if (sample && !recover)
+                {
+                    <span class="sample-chip">Przykład</span>
+                }
+            </div>
+            @if (recover)
+            {
+                <p class="waiting">Odczytujemy poprzednią sesję. Plik pozostaje na Twoim urządzeniu.</p>
+            }
+            else
+            {
+                <div class="document">
+                    <svg aria-hidden="true" viewBox="0 0 46 54" fill="none" width="46" height="54">
+                        <path d="M3 7a5 5 0 015-5h19l15 15v29a5 5 0 01-5 5H8a5 5 0 01-5-5Z" fill="#e9e4ff" stroke="#6747c7" stroke-width="1.8"/>
+                        <path d="M27 3v10a4 4 0 004 4h10" stroke="#6747c7" stroke-width="1.8" fill="#b9a2ff"/>
+                        <path d="M13 25h19M13 32h19M13 39h10" stroke="#6747c7" stroke-width="2.5" stroke-linecap="round"/>
+                    </svg>
+                    <div>
+                        <strong>@name</strong>
+                        <span>@TransferMeter.Size(plan.TotalBytes) · @plan.Count @(plan.Count == 1 ? "część" : "części")</span>
+                    </div>
+                </div>
+            }
+            @if (CanSelect || (Busy && (ticket is null || NeedsFile) && !Done))
+            {
+                <label class="picker">
+                    <InputFile @key="pickerVersion" @ref="picker" id="source-picker" disabled="@(!CanSelect)" OnChange="PickAsync"
+                               aria-label="@(NeedsFile ? "Wskaż oryginalny plik" : "Wybierz plik z dysku")" />
+                    <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+                        <path d="M12 16V3m-5 5 5-5 5 5M3 15v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4"/>
+                    </svg>
+                    @if (NeedsFile)
+                    {
+                        <strong>Wskaż oryginalny plik</strong>
+                        <span>Sprawdzimy zgodność przed wznowieniem.</span>
+                    }
+                    else
+                    {
+                        <strong>Wybierz plik z dysku</strong>
+                        <span>lub przeciągnij go tutaj · do 32 MiB</span>
+                    }
+                </label>
+            }
+            @if (Done)
+            {
+                <p class="source-note">Serwer scalił części. Pobierz plik, aby sprawdzić wynik.</p>
+            }
+            else if (!recover && ticket is not null && !NeedsFile)
+            {
+                <p class="source-note">@(volatileSession ? "Pozostaw kartę otwartą. Pamięć sesji jest niedostępna."
+                    : sample ? "Po odświeżeniu tej karty możesz dokończyć wysyłkę." :
+                    "Po odświeżeniu tej karty wskaż ten sam plik. Pamiętamy postęp, bez kopii pliku.")</p>
+            }
+            else if (!sample && ticket is null)
+            {
+                <button class="text-action" type="button" disabled="@Busy" @onclick="ResetAsync">Użyj pliku przykładowego</button>
+            }
+        </div>
+
+        <div class="receipts">
+            @if (!recover)
+            {
+                <TransferMeter Plan="plan" Progress="progress" Sending="sendingPart" />
+            }
+            <div class="notice" role="status" aria-atomic="true">
+                @if (activity is not null)
+                {
+                    <span>@(pauseRequested ? "Wstrzymywanie…" : activity)</span>
+                }
+                else if (Done)
+                {
+                    <strong class="ok">Gotowe. Plik zapisany w rozmowie.</strong>
+                }
+                else if (NeedsFile && !recover)
+                {
+                    <span>Do wznowienia potrzebny jest oryginał.</span>
+                }
+                else if (ticket is null)
+                {
+                    <span>@(sample ? "Wypróbuj wysyłkę na danych ze szlaku." :
+                        "Plik jest na Twoim urządzeniu. Wysyłka zacznie się po kliknięciu.")</span>
+                }
+                else if (!recover && !lost)
+                {
+                    <span>@(progress.Complete ? "Wszystkie części dotarły. Pozostało scalenie." :
+                        "Wstrzymano. Przed wznowieniem sprawdzimy, co już dotarło.")</span>
+                }
+            </div>
+            @if (error is not null)
+            {
+                <p role="alert" class="problem">@error</p>
+            }
+            <div class="actions">
+                @if (Done)
+                {
+                    <button class="send" disabled="@Busy" @onclick="DownloadAsync">Pobierz plik</button>
+                    <button class="plain" disabled="@Busy" @onclick="ResetAsync">Nowy transfer</button>
+                }
+                else if (lost || recover)
+                {
+                    @if (!lost)
+                    {
+                        <button class="send" disabled="@Busy" @onclick="CheckAsync">Sprawdź ponownie</button>
+                    }
+                    <button class="plain" disabled="@Busy" @onclick="ResetAsync">Zacznij od nowa</button>
+                }
+                else if (sendingPart is not null)
+                {
+                    <button class="send" disabled="@pauseRequested" @onclick="PauseAsync">Wstrzymaj</button>
+                }
+                else if (!NeedsFile)
+                {
+                    <button class="send" disabled="@Busy" @onclick="() => SendAsync(false)">
+                        <svg aria-hidden="true" width="19" height="19" viewBox="0 0 20 20" fill="none" stroke="currentColor"
+                             stroke-width="1.5" stroke-linejoin="round"><path d="M2 8 18 2l-6 16-3-7-7-3ZM9 11l9-9"/></svg>
+                        @(progress.Complete ? "Scal plik" : ticket is null ? "Wyślij całość" : "Wznów wysyłkę")
+                    </button>
+                    @if (progress.MissingChunks.Length > 1)
+                    {
+                        <button class="plain" disabled="@Busy" @onclick="() => SendAsync(true)">Wyślij jedną część</button>
+                    }
+                }
+            </div>
+            @if (ticket is not null && !recover && !lost)
+            {
+                <div class="session">
+                    <button class="text-action" type="button" disabled="@Busy" @onclick="CheckAsync">Odśwież postęp</button>
+                    <button class="text-action stop" type="button" disabled="@Busy" @onclick="StopAsync">Anuluj transfer</button>
+                </div>
+            }
+        </div>
+    </section>
+    <footer class="destination">
+        <span>Rozmowa <b>@TransferClient.Chat</b></span>
+        <span>Serwer <b>@Client.Endpoint.Authority</b></span>
+    </footer>
+</div>

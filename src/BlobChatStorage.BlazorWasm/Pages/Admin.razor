@@ -1,85 +1,57 @@
 @page "/admin"
 @attribute [Authorize]
-
-@using System.Net.Http.Json
 @inject HttpClient Http
 
-<h3>Admin: Dostępy do czatów</h3>
+<PageTitle>Dostęp do rozmów · Blob Chat Storage</PageTitle>
 
-<div class="mb-3">
-    <label class="form-label">UserId</label>
-    <input class="form-control" @bind-value="userId" />
-</div>
-<div class="mb-3">
-    <label class="form-label">ChatId</label>
-    <input class="form-control" @bind-value="chatId" />
-</div>
-
-<div class="d-flex gap-2">
-    <button class="btn btn-primary" @onclick="GrantAsync" disabled="@isBusy">Grant</button>
-    <button class="btn btn-danger" @onclick="RevokeAsync" disabled="@isBusy">Revoke</button>
-</div>
-
-@if (!string.IsNullOrEmpty(message))
-{
-    <div class="alert @messageClass mt-3">@message</div>
-}
+<section class="account">
+    <p class="eyebrow">Administracja</p>
+    <h1>Dostęp do rozmów</h1>
+    <p>Do zmiany dostępu potrzebne są uprawnienia administratora.</p>
+    <label for="account-id">Identyfikator użytkownika</label>
+    <input id="account-id" class="form-control" @bind="userId" disabled="@busy" />
+    <label for="chat-id">Identyfikator rozmowy</label>
+    <input id="chat-id" class="form-control" @bind="chatId" disabled="@busy" />
+    <div class="d-flex flex-wrap gap-2">
+        <button type="button" class="btn btn-primary" @onclick="() => SetAsync(true)" disabled="@busy">Nadaj dostęp</button>
+        <button type="button" class="btn btn-outline-danger" @onclick="() => SetAsync(false)" disabled="@busy">Odbierz dostęp</button>
+    </div>
+    <p class="mt-3" role="status">@message</p>
+</section>
 
 @code {
-    private string? userId;
-    private string? chatId;
-    private bool isBusy;
+    private string userId = string.Empty;
+    private string chatId = string.Empty;
+    private bool busy;
     private string? message;
-    private string messageClass = "alert-info";
 
-    private async Task GrantAsync()
+    private async Task SetAsync(bool grant)
     {
-        await CallAsync(HttpMethod.Post);
-    }
-
-    private async Task RevokeAsync()
-    {
-        await CallAsync(HttpMethod.Delete);
-    }
-
-    private async Task CallAsync(HttpMethod method)
-    {
-        message = null;
-        messageClass = "alert-info";
+        if (busy) return;
         if (string.IsNullOrWhiteSpace(userId) || string.IsNullOrWhiteSpace(chatId))
         {
-            message = "Uzupełnij UserId i ChatId";
-            messageClass = "alert-warning";
+            message = "Wpisz identyfikatory użytkownika i rozmowy.";
             return;
         }
-        isBusy = true;
+        busy = true;
+        message = "Zapisywanie…";
         try
         {
-            var url = $"/admin/users/{Uri.EscapeDataString(userId!)}/chat-access/{Uri.EscapeDataString(chatId!)}";
-            using var req = new HttpRequestMessage(method, url);
-            var resp = await Http.SendAsync(req);
-            if (resp.IsSuccessStatusCode)
+            var url = $"admin/users/{Uri.EscapeDataString(userId.Trim())}/chat-access/{Uri.EscapeDataString(chatId.Trim())}";
+            using var request = new HttpRequestMessage(grant ? HttpMethod.Post : HttpMethod.Delete, url);
+            using var response = await Http.SendAsync(request);
+            message = response.StatusCode switch
             {
-                message = method == HttpMethod.Post ? "Grant OK" : "Revoke OK";
-                messageClass = "alert-success";
-            }
-            else
-            {
-                var body = await resp.Content.ReadAsStringAsync();
-                message = $"Błąd ({(int)resp.StatusCode}): {body}";
-                messageClass = "alert-danger";
-            }
+                System.Net.HttpStatusCode.Forbidden => "Tylko administrator może zmieniać dostęp.",
+                System.Net.HttpStatusCode.Unauthorized => "Zaloguj się ponownie.",
+                _ when response.IsSuccessStatusCode => grant ? "Nadano dostęp do rozmowy." : "Odebrano dostęp do rozmowy.",
+                _ => "Nie udało się zapisać zmiany. Sprawdź oba identyfikatory."
+            };
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException)
         {
-            message = ex.Message;
-            messageClass = "alert-danger";
+            message = "Brak odpowiedzi serwera. Sprawdź stan dostępu przed ponowną próbą.";
         }
-        finally
-        {
-            isBusy = false;
-        }
+        finally { busy = false; }
     }
 }
-
-

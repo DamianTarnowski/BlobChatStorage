@@ -23,7 +23,7 @@ public class FileSystemChunkedUploadService : IChunkedUploadService
     public async Task<UploadSession> InitiateUploadAsync(string fileName, long totalSize, string chatId, long chunkSize = 4 * 1024 * 1024)
     {
         var uploadId = Guid.NewGuid().ToString();
-        var totalChunks = (int)Math.Ceiling((double)totalSize / chunkSize);
+        var totalChunks = TransferPlan.Require(totalSize, chunkSize).Count;
 
         var session = new UploadSession
         {

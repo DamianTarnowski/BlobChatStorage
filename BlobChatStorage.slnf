@@ -1,0 +1,15 @@
+{
+  "solution": {
+    "path": "BlobChatStorage.sln",
+    "projects": [
+      "src\\BlobChatStorage.Api\\BlobChatStorage.Api.csproj",
+      "src\\BlobChatStorage.Core\\BlobChatStorage.Core.csproj",
+      "src\\BlobChatStorage.Storage\\BlobChatStorage.Storage.csproj",
+      "tests\\BlobChatStorage.Core.Tests\\BlobChatStorage.Core.Tests.csproj",
+      "tests\\BlobChatStorage.Api.Tests\\BlobChatStorage.Api.Tests.csproj",
+      "src\\BlobChatStorage.ConsoleTest\\BlobChatStorage.ConsoleTest.csproj",
+      "src\\BlobChatStorage.BlazorWasm\\BlobChatStorage.BlazorWasm.csproj",
+      "src\\BlobChatStorage.UI\\BlobChatStorage.UI.csproj"
+    ]
+  }
+}

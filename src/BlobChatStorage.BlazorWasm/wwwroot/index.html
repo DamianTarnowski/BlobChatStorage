@@ -1,32 +1,35 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="pl">
 
 <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>BlobChatStorage.BlazorWasm</title>
+    <title>Blob Chat Storage</title>
     <base href="/" />
+    <script type="importmap"></script>
     <link rel="stylesheet" href="lib/bootstrap/dist/css/bootstrap.min.css" />
     <link rel="stylesheet" href="css/app.css" />
-    <link rel="icon" type="image/png" href="favicon.png" />
+    <link rel="icon" type="image/svg+xml" href="_content/BlobChatStorage.UI/parcel.svg" />
     <link href="BlobChatStorage.BlazorWasm.styles.css" rel="stylesheet" />
 </head>
 
 <body>
     <div id="app">
-        <svg class="loading-progress">
-            <circle r="40%" cx="50%" cy="50%" />
-            <circle r="40%" cx="50%" cy="50%" />
-        </svg>
-        <div class="loading-progress-text"></div>
+        <div class="loader" role="status">
+            <img src="_content/BlobChatStorage.UI/parcel.svg" width="48" height="48" alt="" />
+            <strong>Blob Chat Storage</strong>
+            <span>Wczytywanie aplikacji…</span>
+            <div></div>
+        </div>
     </div>
 
     <div id="blazor-error-ui">
-        An unhandled error has occurred.
-        <a href="." class="reload">Reload</a>
-        <span class="dismiss">🗙</span>
+        Wystąpił błąd aplikacji.
+        <a href="." class="reload">Odśwież</a>
+        <button type="button" class="dismiss" aria-label="Zamknij">×</button>
     </div>
-    <script src="_framework/blazor.webassembly.js"></script>
+    <script src="files.js"></script>
+    <script src="_framework/blazor.webassembly#[.{fingerprint}].js"></script>
 </body>
 
 </html>

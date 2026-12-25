@@ -1,5 +1,7 @@
 # Presigned URLs – Upload i Download
 
+**Materiał archiwalny.** Ta notatka dotyczy wcześniejszej wersji. Przed uruchomieniem projektu sprawdź [aktualną instrukcję](../README.pl.md) oraz [zakres testów](TESTING.md).
+
 Ten dokument opisuje krótkotrwałe, podpisane adresy URL wykorzystywane do:
 - Presigned download (tymczasowe pobieranie bez JWT)
 - Presigned upload (bezpośredni PUT do storage, bez JWT)

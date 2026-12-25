@@ -14,8 +14,12 @@ var apiBase = builder.Configuration["ApiBaseUrl"] ?? builder.HostEnvironment.Bas
 builder.Services.AddScoped<ITokenStore, LocalStorageTokenStore>();
 builder.Services.AddScoped<AuthService>();
 builder.Services.AddAuthorizationCore();
-builder.Services.AddScoped<AuthenticationStateProvider, AuthStateProvider>();
+builder.Services.AddCascadingAuthenticationState();
+builder.Services.AddScoped<AuthStateProvider>();
+builder.Services.AddScoped<AuthenticationStateProvider>(sp => sp.GetRequiredService<AuthStateProvider>());
 builder.Services.AddScoped<SignalRService>();
+builder.Services.AddScoped<FileDownloads>();
+builder.Services.AddScoped<TransferClient>();
 
 // HttpClient z automatycznym Bearer
 builder.Services.AddTransient<AuthorizationMessageHandler>();

@@ -12,10 +12,8 @@ public class UploadNotificationService : IUploadNotificationService
         _hubContext = hubContext;
     }
 
-    public async Task NotifyChunkUploadedAsync(string uploadId, int chunkNumber, int totalChunks)
+    public async Task NotifyChunkUploadedAsync(string uploadId, int chunkNumber, int totalChunks, double progressPercent)
     {
-        var progressPercent = (double)(chunkNumber + 1) / totalChunks * 100;
-        
         await _hubContext.Clients
             .Group($"upload_{uploadId}")
             .SendAsync("OnChunkUploaded", uploadId, chunkNumber, totalChunks, Math.Round(progressPercent, 1));
@@ -63,12 +61,10 @@ public class UploadNotificationService : IUploadNotificationService
             .SendAsync("OnUploadCancelled", uploadId);
     }
 
-    public async Task NotifyThumbnailsGeneratedAsync(string blobId, object[] thumbnails)
+    public async Task NotifyThumbnailsGeneratedAsync(string chatId, string blobId, object[] thumbnails)
     {
-        // Notyfikacja może być wysłana do wszystkich zainteresowanych
-        // W przyszłości można dodać mapowanie blobId -> chatId
         await _hubContext.Clients
-            .All
+            .Group($"chat_{chatId}")
             .SendAsync("OnThumbnailsGenerated", blobId, thumbnails);
     }
 

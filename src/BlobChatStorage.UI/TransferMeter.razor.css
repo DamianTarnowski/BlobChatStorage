@@ -1,0 +1,54 @@
+.meter {
+    font-variant-numeric: tabular-nums;
+}
+.meter-head, .meter-legend {
+    display: flex;
+    gap: .4rem 1rem;
+    align-items: baseline;
+    justify-content: space-between;
+    flex-wrap: wrap;
+}
+.meter-head h2 {
+    color: #281d47;
+    font: inherit;
+    font-size: 1.125rem;
+    font-weight: 680;
+    margin: 0;
+}
+.meter-head span {
+    font-size: clamp(1.7rem, 3.5vw, 2.7rem);
+    letter-spacing: -.05em;
+    font-weight: 750;
+    line-height: 1.15;
+    color: #5132ad;
+}
+.meter-track {
+    display: flex;
+    gap: clamp(.2rem, .5vw, .4rem);
+    margin-block: 1.12rem .75rem;
+}
+.meter-track span {
+    background: #e7e4f2;
+    border-radius: .24rem;
+    height: .9rem;
+    flex: 1;
+    overflow: hidden;
+}
+.meter-track i {
+    background: #643fca;
+    display: block;
+    height: 100%;
+}
+.meter-track .finished i { background: #147361 }
+.meter-track .in-flight {
+    background: repeating-linear-gradient(130deg, #f8b263 0 6px, #ffdb9d 6px 12px);
+}
+.meter-legend {
+    font-size: .89rem;
+    color: #544c6c;
+    font-weight: 540;
+}
+@media (forced-colors: active) {
+    .meter-track span { border: 1px solid CanvasText }
+    .meter-track i { background: Highlight; forced-color-adjust: none }
+}

@@ -1,5 +1,7 @@
 # mikr.us Deployment Guide 🇵🇱
 
+**Materiał archiwalny.** Ta notatka dotyczy wcześniejszej wersji. Przed uruchomieniem projektu sprawdź [aktualną instrukcję](../README.pl.md) oraz [zakres testów](TESTING.md).
+
 ## 💰 Cost Analysis vs Azure Blob Storage
 
 ### Azure Blob Storage Costs (Estimated):

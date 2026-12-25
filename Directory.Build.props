@@ -1,0 +1,8 @@
+<Project>
+  <PropertyGroup Condition="'$(MSBuildProjectExtension)' == '.csproj'">
+    <LangVersion>latest</LangVersion>
+    <Deterministic>true</Deterministic>
+    <!-- Workload and platform packs are host-dependent in the optional MAUI client. -->
+    <RestorePackagesWithLockFile Condition="'$(MSBuildProjectName)' != 'BlobChatStorage.MauiApp'">true</RestorePackagesWithLockFile>
+  </PropertyGroup>
+</Project>

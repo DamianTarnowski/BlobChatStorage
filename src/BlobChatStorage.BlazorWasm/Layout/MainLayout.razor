@@ -1,17 +1,16 @@
-﻿@inherits LayoutComponentBase
-<div class="page">
-    <div class="sidebar">
+@inherits LayoutComponentBase
+
+<a class="skip" href="#content">Przejdź do treści</a>
+<header class="masthead">
+    <div class="wrap">
+        <a href="" class="brand">
+            <img width="38" height="38" src="_content/BlobChatStorage.UI/parcel.svg" alt="" />
+            Blob Chat Storage
+        </a>
         <NavMenu />
         <LoginWidget />
     </div>
-
-    <main>
-        <div class="top-row px-4">
-            <a href="https://learn.microsoft.com/aspnet/core/" target="_blank">About</a>
-        </div>
-
-        <article class="content px-4">
-            @Body
-        </article>
-    </main>
-</div>
+</header>
+<main id="content" class="wrap" tabindex="-1">
+    @Body
+</main>

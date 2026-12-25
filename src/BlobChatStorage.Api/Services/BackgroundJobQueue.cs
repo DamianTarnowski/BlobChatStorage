@@ -1,217 +1,167 @@
 using System.Threading.Channels;
 using BlobChatStorage.Core.Services;
-using BlobChatStorage.Core.Models;
 
 namespace BlobChatStorage.Api.Services;
 
-public enum ProcessingJobType
+/// <summary>
+/// A durable local inbox. Only the id, stage and retry count are persisted.
+/// The channel is a wake-up hint. Process death releases exclusive handles,
+/// including a producer's handle held across the metadata commit.
+/// </summary>
+public sealed class ProcessingJournal : IBlobProcessingJournal
 {
-    ContentScan,
-    CompressionAuto,
-    VideoTranscoding
-}
+    private readonly string _directory;
+    private readonly Channel<bool> _wake = Channel.CreateBounded<bool>(1);
+    private readonly Channel<bool> _encode = Channel.CreateBounded<bool>(1);
 
-public sealed record ProcessingJob(
-    string BlobId,
-    string FileName,
-    string FilePath,
-    string ContentType,
-    string ChatId,
-    ProcessingJobType Type);
-
-public interface IBackgroundJobQueue
-{
-    ValueTask EnqueueAsync(ProcessingJob job);
-    ValueTask<ProcessingJob> DequeueAsync(CancellationToken cancellationToken);
-}
-
-public sealed class BackgroundJobQueue : IBackgroundJobQueue
-{
-    private readonly Channel<ProcessingJob> _channel;
-    private static int _depth;
-
-    public BackgroundJobQueue(int capacity = 256)
+    public ProcessingJournal(string storagePath)
     {
-        var options = new BoundedChannelOptions(capacity)
+        _directory = Path.Combine(storagePath, ".processing");
+        Directory.CreateDirectory(_directory);
+        LocalStorageSync.DirectoryEntry(storagePath);
+    }
+
+    public IDisposable Stage(string id)
+    {
+        var path = Path.Combine(_directory, Guid.ParseExact(id, "D").ToString("D") + ".work");
+        // Unix opens a path before taking the exclusive advisory lock.
+        // Keep it outside the worker's glob until we hold the lock.
+        var staging = OperatingSystem.IsWindows() ? path : Path.ChangeExtension(path, ".stage");
+        var file = new FileStream(staging, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
+        try
         {
-            FullMode = BoundedChannelFullMode.Wait,
-            SingleReader = false,
-            SingleWriter = false
-        };
-        _channel = Channel.CreateBounded<ProcessingJob>(options);
-    }
-
-    public ValueTask EnqueueAsync(ProcessingJob job)
-    {
-        Interlocked.Increment(ref _depth);
-        return _channel.Writer.WriteAsync(job);
-    }
-
-    public async ValueTask<ProcessingJob> DequeueAsync(CancellationToken cancellationToken)
-    {
-        var job = await _channel.Reader.ReadAsync(cancellationToken);
-        Interlocked.Decrement(ref _depth);
-        return job;
-    }
-
-    public static int CurrentDepth => Math.Max(0, _depth);
-}
-
-public sealed class BackgroundProcessingWorker : BackgroundService
-{
-    private readonly ILogger<BackgroundProcessingWorker> _logger;
-    private readonly IBackgroundJobQueue _queue;
-    private readonly IServiceProvider _services;
-    private static readonly System.Diagnostics.Metrics.Meter Meter = new("BlobChatStorage.Api", "1.0.0");
-    private static readonly System.Diagnostics.Metrics.Counter<long> AvScanCounter = Meter.CreateCounter<long>("blob_av_scans_total", unit: "files", description: "Liczba skanów AV");
-    private static readonly System.Diagnostics.Metrics.Counter<long> AvInfectedCounter = Meter.CreateCounter<long>("blob_av_infected_total", unit: "files", description: "Wykryte infekcje AV");
-    private static readonly System.Diagnostics.Metrics.Counter<long> AvErroredCounter = Meter.CreateCounter<long>("blob_av_errors_total", unit: "files", description: "Błędy skanowania AV");
-
-    public BackgroundProcessingWorker(
-        ILogger<BackgroundProcessingWorker> logger,
-        IBackgroundJobQueue queue,
-        IServiceProvider services)
-    {
-        _logger = logger;
-        _queue = queue;
-        _services = services;
-    }
-
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
-    {
-        _logger.LogInformation("BackgroundProcessingWorker started");
-        var queueDepth = Meter.CreateObservableGauge("background_queue_depth", () => new[] { new System.Diagnostics.Metrics.Measurement<int>(BackgroundJobQueue.CurrentDepth) }, unit: "jobs", description: "Liczba oczekujących jobów w kolejce");
-        while (!stoppingToken.IsCancellationRequested)
+            file.WriteByte(0);
+            file.Flush(flushToDisk: true);
+            if (staging != path) File.Move(staging, path);
+            LocalStorageSync.DirectoryEntry(_directory);
+            return new Writer(file, _wake.Writer);
+        }
+        catch
         {
-            ProcessingJob job;
+            file.Dispose();
+            if (staging != path) File.Delete(staging);
+            throw;
+        }
+    }
+
+    private sealed class Writer(FileStream file, ChannelWriter<bool> wake) : IDisposable
+    {
+        public void Dispose()
+        {
+            file.Dispose();
+            wake.TryWrite(true);
+        }
+    }
+
+    internal string[] Pending() => [.. Directory.EnumerateFiles(_directory, "*.work")
+        .Where(path => Guid.TryParseExact(Path.GetFileNameWithoutExtension(path), "D", out _))];
+
+    internal void WakeEncoder() => _encode.Writer.TryWrite(true);
+
+    internal async Task WaitAsync(bool encode, CancellationToken ct)
+    {
+        using var cycle = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        cycle.CancelAfter(TimeSpan.FromSeconds(4));
+        try { await (encode ? _encode : _wake).Reader.ReadAsync(cycle.Token); }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { }
+    }
+
+    internal static Work? Claim(string path)
+    {
+        FileStream file;
+        try { file = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None); }
+        catch (IOException) { return null; } // Another process is still publishing or processing.
+        catch (UnauthorizedAccessException) when (OperatingSystem.IsWindows() && !File.Exists(path)) { return null; }
+        try
+        {
+            int state = file.ReadByte();
+            if (state < 0 || state > 12) state = 3; // Unreadable state goes to the failed queue.
+            var work = new Work(file, state);
+            if (work.Finished || work.Parked || work.Waiting)
+            {
+                work.Dispose();
+                return null;
+            }
+            return work;
+        }
+        catch
+        {
+            file.Dispose();
+            throw;
+        }
+    }
+
+    // One byte encodes the stage and its consecutive failures. A retry of
+    // an interrupted stage must be idempotent. Never retry a failed item forever.
+    internal sealed class Work(FileStream file, int state) : IDisposable
+    {
+        private const int Attempts = 3;
+        private const int Stages = 3;
+        public string Id => Path.GetFileNameWithoutExtension(file.Name);
+        public int Stage => state / (Attempts + 1);
+        public bool Finished => Stage >= Stages;
+        public bool ReadyForEncoder => Stage == 2;
+        private int Failures => state % (Attempts + 1);
+        public bool Parked => !Finished && Failures == Attempts;
+        public bool Waiting => Failures > 0 && File.GetLastWriteTimeUtc(file.SafeFileHandle) >
+            DateTime.UtcNow.AddSeconds(Failures == 1 ? -5 : -30);
+
+        // Charge before entering a native tool. Even an ungraceful exit counts.
+        private bool _executing;
+        public void BeginAttempt()
+        {
+            Save(state + 1);
+            _executing = true;
+        }
+
+        public void Interrupted()
+        {
+            if (_executing) Save(state - 1);
+            _executing = false;
+        }
+
+        public void Next()
+        {
+            Save((Stage + 1) * (Attempts + 1));
+            _executing = false;
+        }
+
+        public void Complete()
+        {
+            Save(Stages * (Attempts + 1));
+            _executing = false;
+        }
+
+        private void Save(int next)
+        {
+            file.Position = 0;
+            file.WriteByte(checked((byte)next));
+            file.Flush(flushToDisk: true);
+            state = next;
+        }
+
+        public void Dispose()
+        {
+            var path = file.Name;
             try
             {
-                job = await _queue.DequeueAsync(stoppingToken);
+                // A failed transcode may itself have lasted longer than its delay.
+                // Start the backoff here. A hard exit still leaves the earlier timestamp.
+                if (_executing && !Finished && !Parked)
+                    File.SetLastWriteTimeUtc(file.SafeFileHandle, DateTime.UtcNow);
             }
-            catch (OperationCanceledException)
-            {
-                break;
-            }
-
+            finally { file.Dispose(); }
             try
             {
-                using var scope = _services.CreateScope();
-                var thumbnailService = scope.ServiceProvider.GetRequiredService<IThumbnailService>();
-                var compressionService = scope.ServiceProvider.GetRequiredService<ICompressionService>();
-                var notificationService = scope.ServiceProvider.GetRequiredService<IUploadNotificationService>();
-                var contentScanService = scope.ServiceProvider.GetRequiredService<IContentScanService>();
-                var blobService = scope.ServiceProvider.GetRequiredService<IBlobService>();
-                var config = scope.ServiceProvider.GetRequiredService<IConfiguration>();
-
-                switch (job.Type)
-                {
-                    case ProcessingJobType.ContentScan:
-                        {
-                            // Zapewnij skan na plaintext: gdy at-rest encryption włączone, pobierz odszyfrowany stream
-                            // i zapisz tymczasowo do pliku, aby skaner plików mógł go przeczytać.
-                            var tmpPath = System.IO.Path.GetTempFileName();
-                            ContentScanResult scanResult;
-                            try
-                            {
-                                await using (var stream = await blobService.DownloadAsync(job.BlobId))
-                                {
-                                    if (stream == null)
-                                    {
-                                        _logger.LogWarning("ContentScan skipped, blob not found: {BlobId}", job.BlobId);
-                                        break;
-                                    }
-                                    await using var tmp = System.IO.File.Create(tmpPath);
-                                    await stream.CopyToAsync(tmp);
-                                }
-
-                                scanResult = await contentScanService.ScanAsync(tmpPath, job.ContentType);
-                            }
-                            finally
-                            {
-                                try { System.IO.File.Delete(tmpPath); } catch { }
-                            }
-                            AvScanCounter.Add(1);
-                            // Zapisz wynik skanu do rekordu blob (moderacja/kwarantanna)
-                            try
-                            {
-                                var blob = await blobService.GetBlobInfoAsync(job.BlobId);
-                                if (blob != null)
-                                {
-                                    switch (scanResult.Status)
-                                    {
-                                        case ContentScanStatus.Clean:
-                                            blob.ModerationStatus = ModerationStatus.Clean;
-                                            blob.ModerationDetail = null;
-                                            blob.IsQuarantined = false;
-                                            break;
-                                        case ContentScanStatus.Infected:
-                                            AvInfectedCounter.Add(1);
-                                            blob.ModerationStatus = ModerationStatus.Quarantined;
-                                            blob.ModerationDetail = scanResult.Detail;
-                                            blob.IsQuarantined = true;
-                                            break;
-                                        case ContentScanStatus.Error:
-                                            AvErroredCounter.Add(1);
-                                            goto default;
-                                        default:
-                                            blob.ModerationStatus = ModerationStatus.Flagged;
-                                            blob.ModerationDetail = scanResult.Detail;
-                                            // Nie oznaczamy jako kwarantanna, ale blokada pobierania do czasu ręcznej weryfikacji może być wymagana polityką
-                                            break;
-                                    }
-                                    if (scope.ServiceProvider.GetService<SqliteBlobService>() is SqliteBlobService sqlite)
-                                    {
-                                        await sqlite.UpdateAsync(blob);
-                                    }
-                                    else if (blobService is SqliteBlobService sqlite2)
-                                    {
-                                        await sqlite2.UpdateAsync(blob);
-                                    }
-                                }
-                            }
-                            catch (Exception ex)
-                            {
-                                _logger.LogError(ex, "Nie udało się zapisać wyniku skanu dla {BlobId}", job.BlobId);
-                            }
-                            break;
-                        }
-                    case ProcessingJobType.CompressionAuto:
-                        {
-                            if (compressionService.CanCompress(job.FileName))
-                            {
-                                var sw = System.Diagnostics.Stopwatch.StartNew();
-                                await compressionService.CompressAsync(job.BlobId, job.FilePath, job.FileName, options: null);
-                                sw.Stop();
-                                Meter.CreateHistogram<double>("compression_seconds", unit: "s", description: "Czas kompresji obrazu/tekstu").Record(sw.Elapsed.TotalSeconds);
-                                // Można wysłać notyfikację o dostępnych wariantach, jeśli wymagane
-                            }
-                            // Dodatkowo: dla obrazów można wygenerować miniaturki, ale w API robimy to inline
-                            break;
-                        }
-                    case ProcessingJobType.VideoTranscoding:
-                        {
-                            // Bitrate'y z konfiguracji
-                            int[] bitrates = config.GetSection("Compression:VideoBitratesKbps").Get<int[]>() ?? new[] { 800, 1500, 3000 };
-                            var options = new CompressionOptions
-                            {
-                                PreferredType = CompressionType.VideoOptimization,
-                                VideoBitrates = bitrates
-                            };
-                            var sw = System.Diagnostics.Stopwatch.StartNew();
-                            await compressionService.CompressAsync(job.BlobId, job.FilePath, job.FileName, options);
-                            sw.Stop();
-                            Meter.CreateHistogram<double>("video_transcode_seconds", unit: "s", description: "Czas transkodowania wideo").Record(sw.Elapsed.TotalSeconds);
-                            break;
-                        }
-                }
+                if (Finished) File.Delete(path);
+                else if (Parked) File.Move(path, Path.ChangeExtension(path, ".failed"), overwrite: true);
             }
-            catch (Exception ex)
+            catch (FileNotFoundException) { } // Another process acknowledged it.
+            catch (IOException ex) when (OperatingSystem.IsWindows() && (ex.HResult & 0xffff) == 32)
             {
-                _logger.LogError(ex, "Błąd przetwarzania joba w tle");
+                // Another worker has it open for acknowledgement. The persisted
+                // terminal state lets a later scan finish cleanup if necessary.
             }
         }
-        _logger.LogInformation("BackgroundProcessingWorker stopping");
     }
 }
-
-

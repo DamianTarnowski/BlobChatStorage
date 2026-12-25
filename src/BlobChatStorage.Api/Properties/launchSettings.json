@@ -20,6 +20,18 @@
         "ASPNETCORE_ENVIRONMENT": "Development",
         "POSTGRES_CONNECTION": "Host=localhost;Port=5432;Database=Chat;Username=postgres;Password=HasloHaslo122@@@;Pooling=true;Keepalive=30"
       }
+    },
+    "demo": {
+      "commandName": "Project",
+      "dotnetRunMessages": true,
+      "launchBrowser": false,
+      "applicationUrl": "http://localhost:5139",
+      "environmentVariables": {
+        "ASPNETCORE_ENVIRONMENT": "Development",
+        "POSTGRES_CONNECTION": "",
+        "Cors__AllowedOrigins__0": "http://localhost:51739",
+        "OTEL_SDK_DISABLED": "true"
+      }
     }
   }
 }

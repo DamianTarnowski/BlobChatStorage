@@ -62,6 +62,8 @@ public class SimpleAuthenticationService : IAuthenticationService
 
         // Generate tokens
         var userWithRoles = await GetUserByIdAsync(user.UserId);
+        if (userWithRoles is null)
+            return AuthResult.Failed("Nie udało się odczytać konta użytkownika.");
         var accessToken = _jwtTokenService.GenerateAccessToken(userWithRoles);
         var refreshToken = _jwtTokenService.GenerateRefreshToken();
         

@@ -1,0 +1,20 @@
+{
+  "name": "blobchatstorage-browser",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Test transferu, wznowienia po restarcie i zwrotu pliku w przeglądarce.",
+  "scripts": {
+    "test": "node transfer.cjs"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "4.12.1",
+    "axe-core": "4.12.1",
+    "playwright": "1.61.1"
+  },
+  "overrides": {
+    "playwright-core": "1.61.1"
+  }
+}

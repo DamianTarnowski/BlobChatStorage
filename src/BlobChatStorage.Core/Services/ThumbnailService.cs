@@ -1,9 +1,6 @@
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.Processing;
-using SixLabors.ImageSharp.Formats.Webp;
-using SixLabors.ImageSharp.Formats.Jpeg;
-using BlobChatStorage.Core.Models;
 using BlobChatStorage.Core.Data;
+using BlobChatStorage.Core.Models;
+using ImageMagick;
 using Microsoft.EntityFrameworkCore;
 
 namespace BlobChatStorage.Core.Services;
@@ -12,268 +9,195 @@ public class ThumbnailService : IThumbnailService
 {
     private readonly BlobDbContext _context;
     private readonly string _thumbnailsPath;
+    private readonly string _locksPath;
 
     public ThumbnailService(BlobDbContext context, string storagePath)
     {
         _context = context;
         _thumbnailsPath = Path.Combine(storagePath, "thumbnails");
+        _locksPath = Path.Combine(storagePath, ".locks", "thumbnails");
         Directory.CreateDirectory(_thumbnailsPath);
     }
 
     public async Task<List<ThumbnailInfo>> GenerateThumbnailsAsync(string blobId, string filePath, string fileName)
     {
-        if (!SupportsThumbnails(fileName))
-            return new List<ThumbnailInfo>();
+        List<ThumbnailInfo> thumbnails = [];
+        if (!SupportsThumbnails(fileName)) return thumbnails;
 
-        var thumbnails = new List<ThumbnailInfo>();
-
-        // Generuj domyślnie 3 rozmiary (Small/Medium/Large) – Tiny (LQIP) generujemy osobno, by nie łamać testów
-        var sizes = new[] { ThumbnailSize.Small, ThumbnailSize.Medium, ThumbnailSize.Large };
-        
-        foreach (var size in sizes)
+        foreach (var size in new[] { ThumbnailSize.Small, ThumbnailSize.Medium, ThumbnailSize.Large })
         {
-            var options = new ThumbnailGenerationOptions
+            var thumbnail = await GenerateAsync(blobId, filePath, fileName, new()
             {
                 Size = size,
-                Quality = size == ThumbnailSize.Small ? 75 : 85,
-                OutputFormat = "webp"
-            };
-
-            var thumbnail = await GenerateThumbnailAsync(blobId, filePath, options);
-            if (thumbnail != null)
-            {
-                thumbnails.Add(thumbnail);
-            }
+                Quality = size == ThumbnailSize.Small ? 75 : 85
+            });
+            if (thumbnail is not null) thumbnails.Add(thumbnail);
         }
-
         return thumbnails;
     }
 
     public async Task<ThumbnailInfo?> GenerateThumbnailAsync(string blobId, string filePath, ThumbnailGenerationOptions options)
     {
+        var name = await _context.Blobs.AsNoTracking().Where(b => b.Id == blobId)
+            .Select(b => b.FileName).FirstOrDefaultAsync();
+        return await GenerateAsync(blobId, filePath, name ?? filePath, options);
+    }
+
+    private async Task<ThumbnailInfo?> GenerateAsync(
+        string blobId, string filePath, string name, ThumbnailGenerationOptions options)
+    {
+        if (!File.Exists(filePath) || !Enum.IsDefined(options.Size)) return null;
+        using var lease = await StorageWrites<ThumbnailService>.EnterStoreAsync(_locksPath, blobId, default);
+        var format = options.OutputFormat?.Trim().ToLowerInvariant() switch
+        {
+            "jpg" or "jpeg" => "jpg",
+            "png" => "png",
+            _ => "webp"
+        };
+        var quality = Math.Clamp(options.Quality, 1, 100);
+        var shape = options.PreserveAspectRatio ? "fit" : "square";
+        var variant = $"{(int)options.Size}-{shape}-q{quality}-";
+        var current = await _context.Thumbnails.SingleOrDefaultAsync(t => t.BlobId == blobId && t.Size == options.Size);
+        if (current is not null)
+        {
+            await _context.Entry(current).ReloadAsync();
+            if (_context.Entry(current).State == EntityState.Detached) current = null;
+        }
+        if (current is not null && Path.GetFileName(current.FilePath).StartsWith(variant, StringComparison.Ordinal)
+            && Path.GetExtension(current.FilePath) == "." + format
+            && new FileInfo(current.FilePath) is { Exists: true, Length: > 0 } saved && saved.Length == current.FileSize)
+            return current;
+
+        var directory = Path.Combine(_thumbnailsPath, blobId);
+        var path = Path.Combine(directory, $"{variant}{Guid.NewGuid():N}.{format}");
+        var previous = current?.FilePath;
+        using var temporary = new StagedFile(directory, "." + format);
         try
         {
-            if (!File.Exists(filePath))
-                return null;
-
-            // Sprawdź czy miniaturka już istnieje
-            var existingThumbnail = await _context.Set<ThumbnailInfo>()
-                .FirstOrDefaultAsync(t => t.BlobId == blobId && t.Size == options.Size);
-            
-            if (existingThumbnail != null)
-                return existingThumbnail;
-
-            // Obsługa wideo: generuj klatkę podglądową przez ffmpeg
-            if (filePath.IsVideoFile())
+            Directory.CreateDirectory(directory);
+            int side = (int)options.Size;
+            if (name.IsVideoFile())
             {
-                var videoThumbId = Guid.NewGuid().ToString();
-                var videoThumbPath = GetThumbnailPath(blobId, options.Size, options.OutputFormat);
-                Directory.CreateDirectory(Path.GetDirectoryName(videoThumbPath)!);
-
-                var maxSize = (int)options.Size;
-                var scaleFilter = $"scale='{maxSize}:-2'"; // zachowaj proporcje, wysokość parzysta
-                var ffmpegArgs = $"-y -ss 00:00:01 -i \"{filePath}\" -vframes 1 -vf {scaleFilter} \"{videoThumbPath}\"";
-
-                var psi = new System.Diagnostics.ProcessStartInfo
-                {
-                    FileName = "ffmpeg",
-                    Arguments = ffmpegArgs,
-                    UseShellExecute = false,
-                    RedirectStandardError = true,
-                    RedirectStandardOutput = true,
-                    CreateNoWindow = true
-                };
-                using var proc = new System.Diagnostics.Process { StartInfo = psi };
-                proc.Start();
-                var _ = await proc.StandardError.ReadToEndAsync();
-                await proc.WaitForExitAsync();
-
-                if (proc.ExitCode == 0 && File.Exists(videoThumbPath))
-                {
-                    var thumbnailInfoVideo = new ThumbnailInfo
-                    {
-                        Id = videoThumbId,
-                        BlobId = blobId,
-                        Size = options.Size,
-                        // Wymiary nieznane bez dodatkowego odczytu obrazu – wczytamy plik aby odczytać wymiary
-                        Width = 0,
-                        Height = 0,
-                        FilePath = videoThumbPath,
-                        FileSize = new FileInfo(videoThumbPath).Length,
-                        ContentType = GetContentType(options.OutputFormat),
-                        CreatedAt = DateTime.UtcNow
-                    };
-
-                    // Odczytaj wymiary wygenerowanej klatki
-                    using (var img = await Image.LoadAsync(videoThumbPath))
-                    {
-                        thumbnailInfoVideo.Width = img.Width;
-                        thumbnailInfoVideo.Height = img.Height;
-                    }
-
-                    _context.Set<ThumbnailInfo>().Add(thumbnailInfoVideo);
-                    await _context.SaveChangesAsync();
-                    return thumbnailInfoVideo;
-                }
-
+                var filter = options.PreserveAspectRatio
+                    ? $"scale={side}:{side}:force_original_aspect_ratio=decrease"
+                    : $"scale={side}:{side}";
+                // Use the same encoder as image uploads so output format, dimensions
+                // and quality have the same meaning for images and video frames.
+                using var frame = new StagedFile(directory, ".png");
+                if (!await VideoTool.RunAsync(filePath, frame.Name, "-frames:v", "1", "-vf", filter,
+                    "-f", "image2", "-update", "1") ||
+                    !await RenderAsync(frame.Name, temporary, format, side, quality, options.PreserveAspectRatio))
+                    return null;
+            }
+            else if (!await RenderAsync(filePath, temporary, format, side, quality, options.PreserveAspectRatio))
+            {
                 return null;
             }
 
-            // Użyj strumienia i sprawdź podstawowe właściwości pliku dla lepszego diagnostyku
-            var fi = new FileInfo(filePath);
-            if (fi.Length == 0)
+            var info = new MagickImageInfo(temporary.Name);
+            var thumbnail = new ThumbnailInfo
             {
-                Console.WriteLine($"Błąd generowania miniaturki: plik pusty: {filePath}");
-                return null;
-            }
-
-            await using var input = File.OpenRead(filePath);
-            using var image = await Image.LoadAsync(input);
-            
-            var thumbnailId = Guid.NewGuid().ToString();
-            var thumbnailPath = GetThumbnailPath(blobId, options.Size, options.OutputFormat);
-            
-            // Stwórz katalog jeśli nie istnieje
-            Directory.CreateDirectory(Path.GetDirectoryName(thumbnailPath)!);
-
-            // Oblicz nowe wymiary zachowując proporcje
-            var (newWidth, newHeight) = CalculateThumbnailSize(
-                image.Width, 
-                image.Height, 
-                (int)options.Size, 
-                options.PreserveAspectRatio);
-
-            // Usuń EXIF/metadata dla prywatności
-            try { image.Metadata.ExifProfile = null; } catch { }
-
-            // Zmień rozmiar obrazu
-            image.Mutate(x => x.Resize(newWidth, newHeight));
-
-            // Zapisz miniaturkę w odpowiednim formacie
-            switch (options.OutputFormat.ToLowerInvariant())
-            {
-                case "webp":
-                    await image.SaveAsWebpAsync(thumbnailPath, new WebpEncoder 
-                    { 
-                        Quality = options.Quality 
-                    });
-                    break;
-                case "jpeg":
-                case "jpg":
-                    await image.SaveAsJpegAsync(thumbnailPath, new JpegEncoder 
-                    { 
-                        Quality = options.Quality 
-                    });
-                    break;
-                default:
-                    await image.SaveAsWebpAsync(thumbnailPath, new WebpEncoder 
-                    { 
-                        Quality = options.Quality 
-                    });
-                    break;
-            }
-
-            // Stwórz info o miniaturce
-            var thumbnailInfo = new ThumbnailInfo
-            {
-                Id = thumbnailId,
+                Id = current?.Id ?? Guid.NewGuid().ToString(),
                 BlobId = blobId,
                 Size = options.Size,
-                Width = newWidth,
-                Height = newHeight,
-                FilePath = thumbnailPath,
-                FileSize = new FileInfo(thumbnailPath).Length,
-                ContentType = GetContentType(options.OutputFormat),
+                Width = checked((int)info.Width),
+                Height = checked((int)info.Height),
+                FilePath = path,
+                FileSize = new FileInfo(temporary.Name).Length,
+                ContentType = format switch { "jpg" => "image/jpeg", "png" => "image/png", _ => "image/webp" },
                 CreatedAt = DateTime.UtcNow
             };
 
-            // Zapisz do bazy danych
-            _context.Set<ThumbnailInfo>().Add(thumbnailInfo);
-            await _context.SaveChangesAsync();
-
-            return thumbnailInfo;
+            // Readers keep the old complete file until the new row is committed.
+            temporary.Publish(path);
+            if (current is null) _context.Thumbnails.Add(thumbnail);
+            else _context.Entry(current).CurrentValues.SetValues(thumbnail);
+            try
+            {
+                await _context.SaveChangesAsync();
+            }
+            catch
+            {
+                _context.Entry(current ?? thumbnail).State = EntityState.Detached;
+                if (_context.Database.CurrentTransaction is null)
+                    await StagedFile.DiscardUnreferencedAsync(
+                        () => _context.Thumbnails.AsNoTracking().AnyAsync(t => t.FilePath == path), path);
+                throw;
+            }
+            if (_context.Database.CurrentTransaction is null && !string.IsNullOrWhiteSpace(previous) &&
+                Path.GetRelativePath(directory, previous) == Path.GetFileName(previous))
+                StagedFile.TryDelete(previous);
+            return current ?? thumbnail;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or MagickException
+            or DbUpdateException or System.ComponentModel.Win32Exception)
         {
-            // Loguj błąd (w przyszłości dodamy ILogger)
-            Console.WriteLine($"Błąd generowania miniaturki: {ex.Message}");
+            Console.WriteLine($"Nie utworzono miniatury ({ex.GetType().Name}).");
             return null;
         }
     }
 
-    public async Task<Stream?> GetThumbnailAsync(string blobId, ThumbnailSize size)
+    private static async Task<bool> RenderAsync(
+        string path, StagedFile temporary, string output, int side, int quality, bool fit)
     {
-        var thumbnail = await _context.Set<ThumbnailInfo>()
-            .FirstOrDefaultAsync(t => t.BlobId == blobId && t.Size == size);
+        await using var input = File.OpenRead(path);
+        if (await RasterInput.DetectAsync(input) is not { } format) return false;
+        using var frames = new MagickImageCollection();
+        await frames.ReadAsync(input, new MagickReadSettings { Format = format, FrameCount = 1 });
+        if (frames.Count == 0) return false;
+        if (format is MagickFormat.Gif or MagickFormat.WebP) frames.Coalesce();
+        var image = frames[0];
+        RasterInput.Prepare(image, removeMetadata: true);
 
-        if (thumbnail == null || !File.Exists(thumbnail.FilePath))
-            return null;
-
-        return File.OpenRead(thumbnail.FilePath);
-    }
-
-    public async Task<List<ThumbnailInfo>> GetThumbnailInfosAsync(string blobId)
-    {
-        return await _context.Set<ThumbnailInfo>()
-            .Where(t => t.BlobId == blobId)
-            .OrderBy(t => t.Size)
-            .ToListAsync();
-    }
-
-    public bool SupportsThumbnails(string fileName)
-    {
-        return fileName.SupportsThumbnails();
-    }
-
-    public async Task<bool> DeleteThumbnailsAsync(string blobId)
-    {
-        var thumbnails = await _context.Set<ThumbnailInfo>()
-            .Where(t => t.BlobId == blobId)
-            .ToListAsync();
-
-        if (!thumbnails.Any())
-            return false;
-
-        // Usuń pliki z dysku
-        foreach (var thumbnail in thumbnails)
+        var longest = (double)Math.Max(image.Width, image.Height);
+        uint Scale(uint length) => fit
+            ? (uint)Math.Clamp((int)Math.Round(side * (length / longest)), 1, side)
+            : (uint)side;
+        image.Resize(new MagickGeometry(Scale(image.Width), Scale(image.Height)) { IgnoreAspectRatio = true });
+        image.ResetPage();
+        image.Quality = (uint)quality;
+        if (output == "jpg" && image.HasAlpha)
         {
-            if (File.Exists(thumbnail.FilePath))
-                File.Delete(thumbnail.FilePath);
+            image.BackgroundColor = MagickColors.White;
+            image.Alpha(AlphaAction.Remove);
         }
-
-        // Usuń z bazy danych
-        _context.Set<ThumbnailInfo>().RemoveRange(thumbnails);
-        await _context.SaveChangesAsync();
-
+        var encoder = output switch
+        {
+            "jpg" => MagickFormat.Jpeg,
+            "png" => MagickFormat.Png,
+            _ => MagickFormat.WebP
+        };
+        await using var destination = temporary.Create();
+        await image.WriteAsync(destination, encoder);
         return true;
     }
 
-    private string GetThumbnailPath(string blobId, ThumbnailSize size, string format)
+    public async Task<Stream?> GetThumbnailAsync(string blobId, ThumbnailSize size) =>
+        (await OpenThumbnailAsync(blobId, size))?.Stream;
+
+    public async Task<ThumbnailRead?> OpenThumbnailAsync(string blobId, ThumbnailSize size)
     {
-        return Path.Combine(_thumbnailsPath, blobId, $"{size.ToString().ToLowerInvariant()}.{format}");
+        using var lease = await StorageWrites<ThumbnailService>.EnterStoreAsync(_locksPath, blobId, default);
+        var thumbnail = await _context.Thumbnails.AsNoTracking().SingleOrDefaultAsync(t => t.BlobId == blobId && t.Size == size);
+        if (thumbnail is null || !File.Exists(thumbnail.FilePath)) return null;
+        var stream = new FileStream(thumbnail.FilePath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+        return new ThumbnailRead(stream, thumbnail.ContentType);
     }
 
-    private static (int width, int height) CalculateThumbnailSize(int originalWidth, int originalHeight, int maxSize, bool preserveAspectRatio)
-    {
-        if (!preserveAspectRatio)
-            return (maxSize, maxSize);
+    public Task<List<ThumbnailInfo>> GetThumbnailInfosAsync(string blobId) =>
+        _context.Thumbnails.AsNoTracking().Where(t => t.BlobId == blobId).OrderBy(t => t.Size).ToListAsync();
 
-        var ratio = Math.Min((double)maxSize / originalWidth, (double)maxSize / originalHeight);
-        
-        return (
-            (int)(originalWidth * ratio),
-            (int)(originalHeight * ratio)
-        );
-    }
+    public bool SupportsThumbnails(string fileName) => fileName.SupportsThumbnails();
 
-    private static string GetContentType(string format)
+    public async Task<bool> DeleteThumbnailsAsync(string blobId)
     {
-        return format.ToLowerInvariant() switch
-        {
-            "webp" => "image/webp",
-            "jpeg" or "jpg" => "image/jpeg",
-            "png" => "image/png",
-            _ => "image/webp"
-        };
+        using var lease = await StorageWrites<ThumbnailService>.EnterStoreAsync(_locksPath, blobId, default);
+        var thumbnails = await _context.Thumbnails.Where(t => t.BlobId == blobId).ToListAsync();
+        if (thumbnails.Count == 0) return false;
+        _context.Thumbnails.RemoveRange(thumbnails);
+        await _context.SaveChangesAsync();
+        if (_context.Database.CurrentTransaction is null)
+            foreach (var thumbnail in thumbnails) StagedFile.TryDelete(thumbnail.FilePath);
+        return true;
     }
 }

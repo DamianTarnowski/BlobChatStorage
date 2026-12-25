@@ -1,9 +1,7 @@
 using BlobChatStorage.Core.Data;
 using BlobChatStorage.Core.Models;
 using Microsoft.EntityFrameworkCore;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.Processing;
-using SixLabors.ImageSharp.Formats.Webp;
+using ImageMagick;
 using System.Diagnostics;
 using System.IO.Compression;
 
@@ -13,12 +11,14 @@ public class CompressionService : ICompressionService
 {
     private readonly BlobDbContext _context;
     private readonly string _compressionPath;
+    private readonly string _locksPath;
 
     public CompressionService(BlobDbContext context, string storagePath)
     {
         _context = context;
         _compressionPath = Path.Combine(storagePath, "compressed");
-        
+        _locksPath = Path.Combine(storagePath, ".locks", "variants");
+
         // Ensure compression directory exists
         if (!Directory.Exists(_compressionPath))
             Directory.CreateDirectory(_compressionPath);
@@ -26,295 +26,164 @@ public class CompressionService : ICompressionService
 
     public async Task<CompressionInfo?> CompressAsync(string blobId, string filePath, string fileName, CompressionOptions? options = null)
     {
+        if (!CanCompress(fileName)) return null;
         options ??= new CompressionOptions();
-        
-        if (!CanCompress(fileName))
-            return null;
-
-        var compressionType = options.PreferredType != CompressionType.None 
-            ? options.PreferredType 
-            : fileName.GetRecommendedCompressionType();
-
-        var compressionInfo = new CompressionInfo
+        var type = options.PreferredType == CompressionType.None
+            ? fileName.GetRecommendedCompressionType() : options.PreferredType;
+        var source = new FileInfo(filePath);
+        var originalSize = source.Exists ? source.Length : 0;
+        var extension = type.GetCompressedExtension(Path.GetExtension(fileName));
+        var directory = Path.Combine(_compressionPath, blobId);
+        CompressionInfo Result(CompressionStatus status, string? reason = null) => new()
         {
             Id = Guid.NewGuid().ToString(),
             BlobId = blobId,
             OriginalFormat = Path.GetExtension(fileName),
-            CompressionType = compressionType,
-            Quality = options.Quality,
-            ProcessorUsed = GetProcessorName(compressionType),
-            Status = CompressionStatus.Processing
+            OriginalSize = originalSize,
+            CompressedFormat = extension,
+            CompressionType = type,
+            ProcessorUsed = GetProcessorName(type),
+            Quality = Math.Clamp(options.Quality, 1, 100),
+            ErrorMessage = reason,
+            Status = status
         };
 
-        var stopwatch = Stopwatch.StartNew();
-        
+        if (!source.Exists) return Result(CompressionStatus.Failed, "Nie odnaleziono pliku.");
+        if (originalSize > options.MaxFileSize)
+            return Result(CompressionStatus.Skipped, "Plik przekracza limit rozmiaru dla tego wariantu.");
+        if (type == CompressionType.DocumentOptimization)
+            return Result(CompressionStatus.Skipped, "Optymalizacja dokumentów nie jest dostępna.");
+
+        int[] rates = type == CompressionType.VideoOptimization
+            ? [.. (options.VideoBitrates is { Length: > 0 } ? options.VideoBitrates : [1500]).Distinct().Order()]
+            : [0];
+        if (type == CompressionType.VideoOptimization && rates.Any(rate => rate < 1 || rate > int.MaxValue / 2))
+            return Result(CompressionStatus.Failed, "Nieprawidłowa przepływność wideo.");
+
+        using var lease = await StorageWrites<CompressionService>.EnterStoreAsync(_locksPath, blobId, default);
+        List<CompressionInfo> produced = [];
         try
         {
-            // Get original file size
-            var originalFileInfo = new FileInfo(filePath);
-            compressionInfo.OriginalSize = originalFileInfo.Length;
-
-            // Skip if file is too large
-            if (compressionInfo.OriginalSize > options.MaxFileSize)
+            Directory.CreateDirectory(directory);
+            // One encoder at a time. EF receives a single batch of actual
+            // files, with no synthetic aggregate pointing at an empty path.
+            foreach (var rate in rates)
             {
-                compressionInfo.Status = CompressionStatus.Skipped;
-                compressionInfo.ErrorMessage = $"File too large: {compressionInfo.OriginalSize} bytes > {options.MaxFileSize} bytes";
-                return compressionInfo;
-            }
-
-            // Create compressed file path
-            var compressedExtension = compressionType.GetCompressedExtension(Path.GetExtension(fileName));
-            var compressedFileName = $"{Path.GetFileNameWithoutExtension(fileName)}_compressed{compressedExtension}";
-            compressionInfo.FilePath = Path.Combine(_compressionPath, blobId, compressedFileName);
-            
-            // Ensure directory exists
-            var compressedDir = Path.GetDirectoryName(compressionInfo.FilePath)!;
-            if (!Directory.Exists(compressedDir))
-                Directory.CreateDirectory(compressedDir);
-
-            // Perform compression based on type
-            bool success;
-            if (compressionType == CompressionType.VideoOptimization && options.VideoBitrates?.Length > 1)
-            {
-                // Multi-bitrate: wygeneruj kilka wariantów i zapisz każdy jako osobny CompressionInfo
-                success = await CompressVideoMultiAsync(blobId, filePath, fileName, options);
-                // Główny obiekt traktuemy jako Completed bez konkretnego pliku (agregat)
-                compressionInfo.Status = success ? CompressionStatus.Completed : CompressionStatus.Failed;
-                compressionInfo.FilePath = string.Empty;
-                compressionInfo.CompressedFormat = ".mp4";
-            }
-            else
-            {
-                success = compressionType switch
+                var timer = Stopwatch.StartNew();
+                var item = Result(CompressionStatus.Processing);
+                item.FilePath = Path.Combine(directory, item.Id + extension);
+                using var stage = new StagedFile(directory, extension);
+                var success = type switch
                 {
-                    CompressionType.WebP => await CompressToWebPAsync(filePath, compressionInfo.FilePath, options),
-                    CompressionType.TextCompression => await CompressTextAsync(filePath, compressionInfo.FilePath),
-                    CompressionType.VideoOptimization => await CompressVideoAsync(filePath, compressionInfo.FilePath, options),
-                    CompressionType.DocumentOptimization => await CompressDocumentAsync(filePath, compressionInfo.FilePath, options),
+                    CompressionType.WebP => await CompressToWebPAsync(filePath, stage, options),
+                    CompressionType.TextCompression => await CompressTextAsync(filePath, stage),
+                    CompressionType.VideoOptimization => await CompressVideoAsync(filePath, stage.Name, rate),
                     _ => false
                 };
-            }
+                if (!success || new FileInfo(stage.Name) is not { Exists: true, Length: > 0 } saved)
+                {
+                    foreach (var earlier in produced) StagedFile.TryDelete(earlier.FilePath);
+                    return Result(CompressionStatus.Failed, "Nie udało się utworzyć wariantu pliku.");
+                }
 
-            if (success && File.Exists(compressionInfo.FilePath))
-            {
-                var compressedFileInfo = new FileInfo(compressionInfo.FilePath);
-                compressionInfo.CompressedSize = compressedFileInfo.Length;
-                compressionInfo.CompressedFormat = Path.GetExtension(compressionInfo.FilePath);
-                compressionInfo.Status = CompressionStatus.Completed;
-            }
-            else
-            {
-                compressionInfo.Status = CompressionStatus.Failed;
-                compressionInfo.ErrorMessage = "Compression failed - no output file generated";
-            }
-        }
-        catch (Exception ex)
-        {
-            compressionInfo.Status = CompressionStatus.Failed;
-            compressionInfo.ErrorMessage = ex.Message;
-            
-            // Clean up failed compression file
-            if (File.Exists(compressionInfo.FilePath))
-            {
-                try { File.Delete(compressionInfo.FilePath); } catch { }
+                item.CompressedSize = saved.Length;
+                item.ProcessingTime = timer.Elapsed;
+                item.Status = CompressionStatus.Completed;
+                if (type == CompressionType.VideoOptimization)
+                {
+                    var size = await VideoTool.DimensionsAsync(stage.Name);
+                    if (size is not { } pixels)
+                    {
+                        foreach (var earlier in produced) StagedFile.TryDelete(earlier.FilePath);
+                        return Result(CompressionStatus.Failed, "Nie odczytano wymiarów zakodowanego filmu.");
+                    }
+                    item.BitrateKbps = rate;
+                    item.Width = pixels.Width;
+                    item.Height = pixels.Height;
+                    item.VariantLabel = $"{pixels.Height}p";
+                }
+                stage.Publish(item.FilePath);
+                produced.Add(item);
             }
         }
-        finally
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or MagickException
+            or System.ComponentModel.Win32Exception or InvalidOperationException)
         {
-            stopwatch.Stop();
-            compressionInfo.ProcessingTime = stopwatch.Elapsed;
+            foreach (var earlier in produced) StagedFile.TryDelete(earlier.FilePath);
+            return Result(CompressionStatus.Failed, $"Nie utworzono wariantu ({ex.GetType().Name}).");
         }
 
-        // Only save to database if compression was successful or skipped (not failed)
-        if (compressionInfo.Status != CompressionStatus.Failed)
+        _context.Set<CompressionInfo>().AddRange(produced);
+        try
         {
-            _context.Set<CompressionInfo>().Add(compressionInfo);
             await _context.SaveChangesAsync();
         }
-
-        return compressionInfo;
+        catch
+        {
+            foreach (var item in produced) _context.Entry(item).State = EntityState.Detached;
+            var ids = produced.Select(item => item.Id).ToArray();
+            if (_context.Database.CurrentTransaction is null)
+                await StagedFile.DiscardUnreferencedAsync(
+                    () => _context.Compressions.AsNoTracking().AnyAsync(row => ids.Contains(row.Id)),
+                    produced.Select(item => item.FilePath));
+            throw;
+        }
+        return produced[0];
     }
 
-    private async Task<bool> CompressVideoMultiAsync(string blobId, string inputPath, string fileName, CompressionOptions options)
+    private static async Task<bool> CompressToWebPAsync(string path, StagedFile stage, CompressionOptions options)
     {
-        try
+        await using var input = File.OpenRead(path);
+        if (await RasterInput.DetectAsync(input) is not { } format) return false;
+        using var frames = new MagickImageCollection();
+        if (format is MagickFormat.Gif or MagickFormat.WebP)
         {
-            var outputBase = Path.Combine(_compressionPath, blobId);
-            Directory.CreateDirectory(outputBase);
-
-            var tasks = new List<Task<bool>>();
-            foreach (var bitrate in options.VideoBitrates.OrderBy(b => b))
-            {
-                var label = bitrate switch
-                {
-                    <= 800 => "480p",
-                    <= 1500 => "720p",
-                    _ => "1080p"
-                };
-
-                var variantName = $"{Path.GetFileNameWithoutExtension(fileName)}_{label}_{bitrate}k.mp4";
-                var variantPath = Path.Combine(outputBase, variantName);
-
-                tasks.Add(Task.Run(async () =>
-                {
-                    var singleOptions = new CompressionOptions
-                    {
-                        PreferredType = options.PreferredType,
-                        Quality = options.Quality,
-                        PreserveMetadata = options.PreserveMetadata,
-                        MaxFileSize = options.MaxFileSize,
-                        AggressiveCompression = options.AggressiveCompression,
-                        WebPLossless = options.WebPLossless,
-                        VideoCodec = options.VideoCodec,
-                        VideoProfile = options.VideoProfile,
-                        VideoBitrates = new[] { bitrate },
-                        OptimizeImages = options.OptimizeImages,
-                        RemoveMetadata = options.RemoveMetadata
-                    };
-
-                    var ok = await CompressVideoAsync(inputPath, variantPath, singleOptions);
-                    if (ok)
-                    {
-                        var fi = new FileInfo(variantPath);
-                        var info = new CompressionInfo
-                        {
-                            Id = Guid.NewGuid().ToString(),
-                            BlobId = blobId,
-                            OriginalFormat = Path.GetExtension(fileName),
-                            CompressedFormat = ".mp4",
-                            CompressionType = CompressionType.VideoOptimization,
-                            Status = CompressionStatus.Completed,
-                            FilePath = variantPath,
-                            OriginalSize = new FileInfo(inputPath).Length,
-                            CompressedSize = fi.Length,
-                            ProcessorUsed = "FFmpeg",
-                            BitrateKbps = bitrate,
-                            VariantLabel = label
-                        };
-                        _context.Set<CompressionInfo>().Add(info);
-                        await _context.SaveChangesAsync();
-                    }
-                    return ok;
-                }));
-            }
-
-            var results = await Task.WhenAll(tasks);
-            return results.Any() && results.All(r => r);
+            await frames.ReadAsync(input, format);
+            if (frames.Count > 0) frames.Coalesce();
         }
-        catch (Exception ex)
+        else
         {
-            Console.WriteLine($"Multi-bitrate compression error: {ex.Message}");
-            return false;
+            // The first page of a TIFF is the preview, not an animation.
+            await frames.ReadAsync(input, new MagickReadSettings { Format = format, FrameCount = 1 });
         }
+        if (frames.Count == 0) return false;
+        foreach (var frame in frames)
+        {
+            RasterInput.Prepare(frame, options.RemoveMetadata || !options.PreserveMetadata);
+            frame.Quality = (uint)Math.Clamp(options.Quality, 1, 100);
+            frame.Settings.SetDefine(MagickFormat.WebP, "lossless", options.WebPLossless);
+        }
+        await using var output = stage.Create();
+        await frames.WriteAsync(output, MagickFormat.WebP);
+        return true;
     }
 
-    private async Task<bool> CompressToWebPAsync(string inputPath, string outputPath, CompressionOptions options)
+    private static async Task<bool> CompressTextAsync(string inputPath, StagedFile stage)
     {
-        try
-        {
-            using var image = await Image.LoadAsync(inputPath);
-            
-            var encoder = new WebpEncoder
-            {
-                Quality = options.Quality,
-                Method = WebpEncodingMethod.BestQuality,
-                UseAlphaCompression = true,
-                FileFormat = options.WebPLossless ? WebpFileFormatType.Lossless : WebpFileFormatType.Lossy
-            };
-
-            await image.SaveAsWebpAsync(outputPath, encoder);
-            return true;
-        }
-        catch (Exception ex)
-        {
-            Console.WriteLine($"WebP compression error: {ex.Message}");
-            return false;
-        }
+        await using var input = File.OpenRead(inputPath);
+        await using var output = stage.Create();
+        await using var gzip = new GZipStream(output, CompressionLevel.Optimal);
+        await input.CopyToAsync(gzip);
+        return true;
     }
 
-    private async Task<bool> CompressTextAsync(string inputPath, string outputPath)
+    private static int HeightLimit(int rate) => rate switch
     {
-        try
-        {
-            using var inputStream = File.OpenRead(inputPath);
-            using var outputStream = File.Create(outputPath);
-            using var gzipStream = new GZipStream(outputStream, CompressionLevel.Optimal);
-            
-            await inputStream.CopyToAsync(gzipStream);
-            return true;
-        }
-        catch (Exception ex)
-        {
-            Console.WriteLine($"Text compression error: {ex.Message}");
-            return false;
-        }
-    }
+        <= 800 => 480,
+        <= 1500 => 720,
+        _ => 1080
+    };
 
-    private async Task<bool> CompressVideoAsync(string inputPath, string outputPath, CompressionOptions options)
-    {
-        try
-        {
-            // FFmpeg musi być dostępny w PATH
-            var ffmpegPath = "ffmpeg"; // Załóż dostępność w systemie
-            var outputDir = Path.GetDirectoryName(outputPath)!;
-            if (!Directory.Exists(outputDir)) Directory.CreateDirectory(outputDir);
-
-            // Ustal rozszerzenie wyjściowe na .mp4
-            if (!outputPath.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase))
-            {
-                outputPath = Path.ChangeExtension(outputPath, ".mp4");
-            }
-
-            var qualityBitrateKbps = options.VideoBitrates?.OrderBy(b => b).FirstOrDefault() ?? 1500;
-
-            // Komenda: transkoduj do h264/aac, stały bitrate, fast preset
-            var args = $"-y -i \"{inputPath}\" -c:v libx264 -preset veryfast -b:v {qualityBitrateKbps}k -maxrate {qualityBitrateKbps}k -bufsize {qualityBitrateKbps * 2}k -movflags +faststart -c:a aac -b:a 128k \"{outputPath}\"";
-
-            var startInfo = new ProcessStartInfo
-            {
-                FileName = ffmpegPath,
-                Arguments = args,
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                CreateNoWindow = true
-            };
-
-            using var process = new Process { StartInfo = startInfo };
-            process.Start();
-            // Opcjonalnie: czytaj logi, żeby uniknąć deadlocka przy dużym output
-            var stdErrTask = process.StandardError.ReadToEndAsync();
-            var stdOutTask = process.StandardOutput.ReadToEndAsync();
-            await Task.WhenAll(stdErrTask, stdOutTask);
-            await process.WaitForExitAsync();
-
-            if (process.ExitCode != 0)
-            {
-                Console.WriteLine($"FFmpeg failed (code {process.ExitCode}). Error: {stdErrTask.Result}");
-                return false;
-            }
-
-            return File.Exists(outputPath);
-        }
-        catch (Exception ex)
-        {
-            Console.WriteLine($"Video compression error: {ex.Message}");
-            return false;
-        }
-    }
-
-    private async Task<bool> CompressDocumentAsync(string inputPath, string outputPath, CompressionOptions options)
-    {
-        // Placeholder for document compression
-        // W przyszłości: PDF compression, office document optimization
-        Console.WriteLine($"Document compression not yet implemented for {inputPath}");
-        await Task.Delay(1); // Suppress async warning
-        return false;
-    }
+    private static Task<bool> CompressVideoAsync(string input, string output, int rate) =>
+        VideoTool.RunAsync(input, output,
+            "-map", "0:a:0?", "-c:v", "libx264", "-preset", "veryfast", "-b:v", $"{rate}k",
+            "-maxrate", $"{rate}k", "-bufsize", $"{rate * 2}k",
+            "-vf", $"scale=-2:trunc(min(ih\\,{HeightLimit(rate)})/2)*2", "-pix_fmt", "yuv420p",
+            "-movflags", "+faststart", "-c:a", "aac", "-b:a", "128k");
 
     public async Task<CompressionInfo?> GetCompressionInfoAsync(string blobId)
     {
-        return await _context.Set<CompressionInfo>()
+        return await _context.Compressions.AsNoTracking()
             .Where(c => c.BlobId == blobId && c.Status == CompressionStatus.Completed)
             .OrderByDescending(c => c.CreatedAt)
             .FirstOrDefaultAsync();
@@ -322,7 +191,7 @@ public class CompressionService : ICompressionService
 
     public async Task<IEnumerable<CompressionInfo>> GetCompressionInfosAsync(string blobId)
     {
-        return await _context.Set<CompressionInfo>()
+        return await _context.Compressions.AsNoTracking()
             .Where(c => c.BlobId == blobId)
             .OrderByDescending(c => c.CreatedAt)
             .ToListAsync();
@@ -330,25 +199,14 @@ public class CompressionService : ICompressionService
 
     public async Task DeleteCompressedFilesAsync(string blobId)
     {
-        var compressions = await _context.Set<CompressionInfo>()
-            .Where(c => c.BlobId == blobId)
-            .ToListAsync();
-
-        foreach (var compression in compressions)
-        {
-            try
-            {
-                if (File.Exists(compression.FilePath))
-                    File.Delete(compression.FilePath);
-            }
-            catch (Exception ex)
-            {
-                Console.WriteLine($"Error deleting compressed file {compression.FilePath}: {ex.Message}");
-            }
-        }
-
-        _context.Set<CompressionInfo>().RemoveRange(compressions);
+        using var lease = await StorageWrites<CompressionService>.EnterStoreAsync(_locksPath, blobId, default);
+        var compressions = await _context.Set<CompressionInfo>().Where(c => c.BlobId == blobId).ToListAsync();
+        if (compressions.Count == 0) return;
+        _context.RemoveRange(compressions);
         await _context.SaveChangesAsync();
+        if (_context.Database.CurrentTransaction is null)
+            foreach (var item in compressions)
+                if (!string.IsNullOrEmpty(item.FilePath)) StagedFile.TryDelete(item.FilePath);
     }
 
     public bool CanCompress(string fileName)
@@ -358,33 +216,56 @@ public class CompressionService : ICompressionService
 
     public async Task<CompressionStats> GetCompressionStatsAsync()
     {
-        var compressions = await _context.Set<CompressionInfo>()
+        // Count each source once. All of its encoded variants consume space.
+        // Aggregate by id and type in SQL, then stream the groups without
+        // materializing or tracking every compression record.
+        var groups = _context.Compressions.AsNoTracking()
             .Where(c => c.Status == CompressionStatus.Completed)
-            .ToListAsync();
+            .GroupBy(c => new { c.BlobId, c.CompressionType })
+            .Select(g => new
+            {
+                g.Key.BlobId, g.Key.CompressionType,
+                Original = g.Max(c => c.OriginalSize),
+                Encoded = g.Sum(c => c.CompressedSize)
+            })
+            .OrderBy(g => g.BlobId);
 
-        if (!compressions.Any())
+        var stats = new CompressionStats();
+        string? previous = null;
+        long source = 0, stored = 0;
+        void RecordFile()
         {
-            return new CompressionStats();
+            if (previous is null) return;
+            stats.TotalFilesCompressed++;
+            stats.TotalOriginalSize += source;
+            stats.TotalCompressedSize += stored;
+            stats.AverageCompressionRatio += source > 0 ? (double)stored / source : 1;
         }
 
-        return new CompressionStats
+        await foreach (var group in groups.AsAsyncEnumerable())
         {
-            TotalOriginalSize = compressions.Sum(c => c.OriginalSize),
-            TotalCompressedSize = compressions.Sum(c => c.CompressedSize),
-            AverageCompressionRatio = compressions.Average(c => c.CompressionRatio),
-            TotalFilesCompressed = compressions.Count,
-            CompressionTypeStats = compressions
-                .GroupBy(c => c.CompressionType)
-                .ToDictionary(g => g.Key, g => g.Count())
-        };
+            if (group.BlobId != previous)
+            {
+                RecordFile();
+                previous = group.BlobId;
+                source = stored = 0;
+            }
+            source = Math.Max(source, group.Original);
+            stored += group.Encoded;
+            var type = group.CompressionType;
+            stats.CompressionTypeStats[type] = stats.CompressionTypeStats.GetValueOrDefault(type) + 1;
+        }
+        RecordFile();
+        if (stats.TotalFilesCompressed > 0) stats.AverageCompressionRatio /= stats.TotalFilesCompressed;
+        return stats;
     }
 
     private static string GetProcessorName(CompressionType compressionType)
     {
         return compressionType switch
         {
-            CompressionType.WebP => "ImageSharp",
-            CompressionType.VideoOptimization => "FFmpeg", // Future
+            CompressionType.WebP => "Magick.NET",
+            CompressionType.VideoOptimization => "FFmpeg",
             CompressionType.DocumentOptimization => "Custom", // Future
             CompressionType.TextCompression => "GZip",
             _ => "None"

@@ -3,6 +3,7 @@ using BlobChatStorage.Core.Data;
 using BlobChatStorage.Core.Models;
 using BlobChatStorage.Api.Hubs;
 using BlobChatStorage.Api.Services;
+using BlobChatStorage.Api;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.IdentityModel.Tokens;
@@ -18,14 +19,12 @@ using System.Threading.RateLimiting;
 using OpenTelemetry.Resources;
 using OpenTelemetry.Trace;
 using OpenTelemetry.Metrics;
-using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Caching.Distributed;
 using OpenTelemetry.Exporter;
 using System.Diagnostics.Metrics;
 using System.Diagnostics;
 using BlobChatStorage.Api.Auth;
 using Microsoft.AspNetCore.Identity;
-using Microsoft.AspNetCore.Authorization;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -35,7 +34,6 @@ JwtSecurityTokenHandler.DefaultInboundClaimTypeMap.Clear();
 // Add services to the container.
 // Learn more about configuring OpenAPI at https://aka.ms/aspnet/openapi
 builder.Services.AddOpenApi();
-builder.Services.AddMemoryCache();
 var redisConn = builder.Configuration["Redis:ConnectionString"];
 if (!string.IsNullOrWhiteSpace(redisConn))
 {
@@ -132,6 +130,8 @@ builder.Services.AddRateLimiter(options =>
 
 // CORS for Blazor WASM
 var allowedOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>() ?? new[] { "https://localhost:5001", "https://localhost:7038" };
+if (builder.Environment.IsDevelopment())
+    allowedOrigins = [.. allowedOrigins, "http://localhost:5097"];
 builder.Services.AddCors(options =>
 {
     options.AddPolicy("BlazorClient", policy =>
@@ -200,13 +200,13 @@ builder.Services.AddScoped<IAuthenticationService, IdentityAuthService>();
 // SignalR configuration
 builder.Services.AddSignalR();
 builder.Services.AddScoped<IUploadNotificationService, UploadNotificationService>();
-builder.Services.AddSingleton<IBackgroundJobQueue, BackgroundJobQueue>();
 builder.Services.AddHostedService<BackgroundProcessingWorker>();
 
 // Konfiguracja SQLite
-var storagePath = Path.Combine(Directory.GetCurrentDirectory(), "storage");
+var storagePath = BlobChatStorage.Api.StorageLocation.Resolve(builder.Configuration["Storage:RootPath"], builder.Environment.IsDevelopment());
 var dbPath = Path.Combine(storagePath, "blobs.db");
 Directory.CreateDirectory(storagePath);
+builder.Services.AddSingleton(_ => new ProcessingJournal(storagePath));
 
 var pgConn = builder.Configuration["POSTGRES_CONNECTION"] ?? builder.Configuration.GetConnectionString("Postgres");
 if (!string.IsNullOrWhiteSpace(pgConn))
@@ -249,7 +249,9 @@ builder.Services.AddScoped<IBlobService, SqliteBlobService>(provider =>
         }
         catch { enc = null; }
     }
-    return new SqliteBlobService(context, storagePath, enc);
+    var retention = provider.GetRequiredService<IOptions<EphemeralOptions>>().Value;
+    return new SqliteBlobService(context, storagePath, enc, retention.SoftDeleteGracePeriod,
+        journal: provider.GetRequiredService<ProcessingJournal>());
 });
 
 builder.Services.AddScoped<IThumbnailService, ThumbnailService>(provider =>
@@ -290,7 +292,7 @@ else
     builder.Services.AddSingleton<IContentScanService, NoopContentScanService>();
 }
 
-builder.Services.AddScoped<IChunkedUploadService, SqliteChunkedUploadService>(provider =>
+builder.Services.AddScoped<IResumableUploadService, SqliteChunkedUploadService>(provider =>
 {
     var context = provider.GetRequiredService<BlobDbContext>();
     var blobService = provider.GetRequiredService<IBlobService>();
@@ -299,8 +301,15 @@ builder.Services.AddScoped<IChunkedUploadService, SqliteChunkedUploadService>(pr
     return new SqliteChunkedUploadService(context, storagePath, blobService, thumbnailService, compressionService);
 });
 
+builder.Services.AddScoped<IChunkedUploadService>(sp => sp.GetRequiredService<IResumableUploadService>());
+
 // Ephemeral/TTL options
-builder.Services.Configure<EphemeralOptions>(builder.Configuration.GetSection("Ephemeral"));
+builder.Services.AddOptions<EphemeralOptions>()
+    .Bind(builder.Configuration.GetSection("Ephemeral"))
+    .Validate(o => o.SoftDeleteGracePeriod >= TimeSpan.Zero, "Okres przywracania nie może być ujemny.")
+    .Validate(o => !o.EnableDefaultExpiry || o.DefaultTtl > TimeSpan.Zero &&
+        BlobLifetime.TryAdd(DateTime.UtcNow, o.DefaultTtl, out _), "Ustaw dodatni czas przechowywania plików.")
+    .ValidateOnStart();
 builder.Services.Configure<UploadLimitsOptions>(builder.Configuration.GetSection("UploadLimits"));
 builder.Services.Configure<SignedUrlOptions>(builder.Configuration.GetSection("SignedUrls"));
 builder.Services.AddHostedService<CleanupBackgroundService>();
@@ -361,12 +370,7 @@ using (var scope = app.Services.CreateScope())
 {
     var storageDb = scope.ServiceProvider.GetRequiredService<BlobDbContext>();
     var authDb = scope.ServiceProvider.GetRequiredService<AuthDbContext>();
-    var provider = storageDb.Database.ProviderName ?? string.Empty;
-    if (app.Environment.IsDevelopment() && provider.Contains("Sqlite", StringComparison.OrdinalIgnoreCase))
-    {
-        await storageDb.Database.EnsureDeletedAsync();
-        await authDb.Database.EnsureDeletedAsync();
-    }
+    // Opening an existing store must preserve uploads and identities across restarts.
     await storageDb.Database.EnsureCreatedAsync();
     await authDb.Database.EnsureCreatedAsync();
 
@@ -404,6 +408,17 @@ app.UseCors("BlazorClient");
 app.UseRateLimiter();
 app.UseAuthentication();
 app.UseAuthorization();
+
+app.Use(async (context, next) =>
+{
+    try { await next(context); }
+    catch (StorageBusyException) when (!context.Response.HasStarted)
+    {
+        context.Response.Headers.RetryAfter = "3";
+        await Results.Json(new TransferRefusal("store_busy", "Magazyn jest zajęty. Spróbuj ponownie za chwilę."),
+            statusCode: StatusCodes.Status503ServiceUnavailable).ExecuteAsync(context);
+    }
+});
 
 // Wystaw Prometheus metrics endpoint
 app.MapPrometheusScrapingEndpoint();
@@ -475,7 +490,7 @@ var uploadEndpoint = app.MapPost("/upload", [Authorize] async (
         
         // Notyfikuj o gotowych miniaturkach
         var thumbnailData = thumbnails.Select(t => new { t.Size, t.Width, t.Height, t.ContentType }).ToArray();
-        await notificationService.NotifyThumbnailsGeneratedAsync(blob.Id, thumbnailData);
+        await notificationService.NotifyThumbnailsGeneratedAsync(blob.ChatId, blob.Id, thumbnailData);
     }
 
     // Notyfikuj o nowym pliku w czacie
@@ -489,20 +504,6 @@ var uploadEndpoint = app.MapPost("/upload", [Authorize] async (
         HasThumbnails = thumbnails.Any()
     };
     await notificationService.NotifyNewFileInChatAsync(chatId, fileInfo);
-
-    // Enqueue background jobs po udanym uploadzie
-    var queue = context.RequestServices.GetRequiredService<IBackgroundJobQueue>();
-    var safeContentType = blob.ContentType ?? "application/octet-stream";
-    await queue.EnqueueAsync(new ProcessingJob(blob.Id, blob.FileName, blob.FilePath, safeContentType, chatId, ProcessingJobType.ContentScan));
-    await queue.EnqueueAsync(new ProcessingJob(blob.Id, blob.FileName, blob.FilePath, safeContentType, chatId, ProcessingJobType.CompressionAuto));
-    // Jeżeli to wideo, dodaj job VideoTranscoding z wieloma bitrate'ami
-    bool isVideoUpload = (blob.ContentType?.StartsWith("video/", StringComparison.OrdinalIgnoreCase) == true) 
-                         || new[] { ".mp4", ".webm", ".mkv", ".mov", ".avi", ".wmv", ".flv" }
-                            .Contains(Path.GetExtension(blob.FileName).ToLowerInvariant());
-    if (isVideoUpload)
-    {
-        await queue.EnqueueAsync(new ProcessingJob(blob.Id, blob.FileName, blob.FilePath, safeContentType, chatId, ProcessingJobType.VideoTranscoding));
-    }
 
     return Results.Ok(new 
     { 
@@ -523,7 +524,13 @@ if (app.Environment.IsDevelopment())
 // Endpoint ustawienia wygaśnięcia (TTL)
 var expireEndpoint = app.MapPost("/files/{blobId}/expire", [Authorize] async (string blobId, TimeSpan ttl, IBlobService blobService) =>
 {
-    var expiresAt = ttl <= TimeSpan.Zero ? (DateTime?)null : DateTime.UtcNow.Add(ttl);
+    DateTime? expiresAt = null;
+    if (ttl > TimeSpan.Zero)
+    {
+        if (!BlobLifetime.TryAdd(DateTime.UtcNow, ttl, out var end))
+            return Results.BadRequest("Czas przechowywania jest poza zakresem.");
+        expiresAt = end;
+    }
     var ok = await blobService.SetExpiryAsync(blobId, expiresAt);
     return ok ? Results.Ok(new { ExpiresAt = expiresAt }) : Results.NotFound();
 });
@@ -531,13 +538,7 @@ var expireEndpoint = app.MapPost("/files/{blobId}/expire", [Authorize] async (st
 // Download pliku
 var downloadEndpoint = app.MapGet("/download/{blobId}", [Authorize] async (string blobId, IBlobService blobService, HttpContext context, IJwtTokenService jwtService) =>
 {
-    var cache = context.RequestServices.GetRequiredService<IMemoryCache>();
-    if (!cache.TryGetValue($"blob:{blobId}", out BlobInfo? blob))
-    {
-        blob = await blobService.GetBlobInfoAsync(blobId);
-        if (blob != null)
-            cache.Set($"blob:{blobId}", blob, TimeSpan.FromSeconds(15));
-    }
+    var blob = await blobService.GetBlobInfoAsync(blobId);
     if (blob == null)
         return Results.NotFound("Plik nie istnieje");
     
@@ -550,7 +551,7 @@ var downloadEndpoint = app.MapGet("/download/{blobId}", [Authorize] async (strin
     }
 
     // Nie serwuj soft-deleted lub wygasłych plików
-    if (blob.IsDeleted || (blob.ExpiresAt != null && blob.ExpiresAt <= DateTime.UtcNow))
+    if (!blob.IsVisibleAt(DateTime.UtcNow))
         return Results.NotFound("Plik niedostępny");
 
     // Blokada pobierania w kwarantannie / przed skanem (flagged/quarantined)
@@ -590,7 +591,7 @@ downloadEndpoint.RequireRateLimiting("download");
 app.MapMethods("/download/{blobId}", new[] { "HEAD" }, [Authorize] async (string blobId, IBlobService blobService, HttpContext context, IJwtTokenService jwtService) =>
 {
     var blob = await blobService.GetBlobInfoAsync(blobId);
-    if (blob == null || blob.IsDeleted || (blob.ExpiresAt != null && blob.ExpiresAt <= DateTime.UtcNow))
+    if (blob == null || !blob.IsVisibleAt(DateTime.UtcNow))
         return Results.NotFound();
     var etag = !string.IsNullOrEmpty(blob.ContentHash) ? $"\"{blob.ContentHash}\"" : null;
     if (!string.IsNullOrEmpty(etag)) context.Response.Headers["ETag"] = etag;
@@ -601,13 +602,7 @@ app.MapMethods("/download/{blobId}", new[] { "HEAD" }, [Authorize] async (string
 // Inline preview (bez Content-Disposition), do wbudowania w UI (obrazy/wideo)
 var previewEndpoint = app.MapGet("/preview/{blobId}", [Authorize] async (string blobId, IBlobService blobService, HttpContext context, IJwtTokenService jwtService) =>
 {
-    var cache = context.RequestServices.GetRequiredService<IMemoryCache>();
-    if (!cache.TryGetValue($"blob:{blobId}", out BlobInfo? blob))
-    {
-        blob = await blobService.GetBlobInfoAsync(blobId);
-        if (blob != null)
-            cache.Set($"blob:{blobId}", blob, TimeSpan.FromSeconds(15));
-    }
+    var blob = await blobService.GetBlobInfoAsync(blobId);
     if (blob == null)
         return Results.NotFound("Plik nie istnieje");
 
@@ -618,7 +613,7 @@ var previewEndpoint = app.MapGet("/preview/{blobId}", [Authorize] async (string 
             return Results.Forbid();
     }
 
-    if (blob.IsDeleted || (blob.ExpiresAt != null && blob.ExpiresAt <= DateTime.UtcNow))
+    if (!blob.IsVisibleAt(DateTime.UtcNow))
         return Results.NotFound("Plik niedostępny");
     if (blob.ModerationStatus == ModerationStatus.Quarantined || blob.IsQuarantined || blob.ModerationStatus == ModerationStatus.Flagged)
         return Results.StatusCode(StatusCodes.Status423Locked);
@@ -656,7 +651,7 @@ previewEndpoint.RequireRateLimiting("download");
 app.MapMethods("/preview/{blobId}", new[] { "HEAD" }, [Authorize] async (string blobId, IBlobService blobService, HttpContext context, IJwtTokenService jwtService) =>
 {
     var blob = await blobService.GetBlobInfoAsync(blobId);
-    if (blob == null || blob.IsDeleted || (blob.ExpiresAt != null && blob.ExpiresAt <= DateTime.UtcNow))
+    if (blob == null || !blob.IsVisibleAt(DateTime.UtcNow))
         return Results.NotFound();
     var etag = !string.IsNullOrEmpty(blob.ContentHash) ? $"\"{blob.ContentHash}\"" : null;
     if (!string.IsNullOrEmpty(etag)) context.Response.Headers["ETag"] = etag;
@@ -729,7 +724,6 @@ app.MapGet("/signed/{token}", async (
     IOptions<EphemeralOptions> ephemeralOptions,
     IThumbnailService thumbnailService,
     IUploadNotificationService notificationService,
-    IBackgroundJobQueue queue,
     HttpContext context) =>
 {
     try
@@ -773,7 +767,7 @@ app.MapGet("/signed/{token}", async (
 
         var blob = await blobService.GetBlobInfoAsync(blobId);
         if (blob == null) return Results.NotFound("Blob nie istnieje");
-        if (blob.IsDeleted || (blob.ExpiresAt != null && blob.ExpiresAt <= DateTime.UtcNow))
+        if (!blob.IsVisibleAt(DateTime.UtcNow))
             return Results.NotFound("Plik niedostępny");
 
         var stream = await blobService.DownloadAsync(blobId);
@@ -808,7 +802,7 @@ app.MapGet("/signed/{token}", async (
             {
                 thumbnails = await thumbnailService.GenerateThumbnailsAsync(blob.Id, blob.FilePath, fallbackFileName);
                 var thumbnailData = thumbnails.Select(t => new { t.Size, t.Width, t.Height, t.ContentType }).ToArray();
-                await notificationService.NotifyThumbnailsGeneratedAsync(blob.Id, thumbnailData);
+                await notificationService.NotifyThumbnailsGeneratedAsync(blob.ChatId, blob.Id, thumbnailData);
             }
 
             await notificationService.NotifyNewFileInChatAsync(fallbackChatId, new
@@ -820,9 +814,6 @@ app.MapGet("/signed/{token}", async (
                 Type = "file",
                 HasThumbnails = thumbnails.Any()
             });
-
-            await queue.EnqueueAsync(new ProcessingJob(blob.Id, blob.FileName, blob.FilePath, blob.ContentType, fallbackChatId, ProcessingJobType.ContentScan));
-            await queue.EnqueueAsync(new ProcessingJob(blob.Id, blob.FileName, blob.FilePath, blob.ContentType, fallbackChatId, ProcessingJobType.CompressionAuto));
 
             return Results.Ok(new { Blob = blob, Thumbnails = thumbnails.Select(t => new { t.Size, t.Width, t.Height, t.ContentType }) });
         }
@@ -939,7 +930,7 @@ var presignedPutEndpoint = app.MapPut("/uploads/presigned/{token}", async (
         {
             thumbnails = await thumbnailService.GenerateThumbnailsAsync(blob.Id, blob.FilePath, fileName);
             var thumbnailData = thumbnails.Select(t => new { t.Size, t.Width, t.Height, t.ContentType }).ToArray();
-            await notificationService.NotifyThumbnailsGeneratedAsync(blob.Id, thumbnailData);
+            await notificationService.NotifyThumbnailsGeneratedAsync(blob.ChatId, blob.Id, thumbnailData);
         }
 
         var fileInfo = new
@@ -952,19 +943,6 @@ var presignedPutEndpoint = app.MapPut("/uploads/presigned/{token}", async (
             HasThumbnails = thumbnails.Any()
         };
         await notificationService.NotifyNewFileInChatAsync(chatId, fileInfo);
-
-        // Enqueue background jobs
-        var queue = context.RequestServices.GetRequiredService<IBackgroundJobQueue>();
-        var safeContentType2 = blob.ContentType ?? "application/octet-stream";
-        await queue.EnqueueAsync(new ProcessingJob(blob.Id, blob.FileName, blob.FilePath, safeContentType2, chatId, ProcessingJobType.ContentScan));
-        await queue.EnqueueAsync(new ProcessingJob(blob.Id, blob.FileName, blob.FilePath, safeContentType2, chatId, ProcessingJobType.CompressionAuto));
-        bool isVideoUpload2 = (blob.ContentType?.StartsWith("video/", StringComparison.OrdinalIgnoreCase) == true) 
-                              || new[] { ".mp4", ".webm", ".mkv", ".mov", ".avi", ".wmv", ".flv" }
-                                 .Contains(Path.GetExtension(blob.FileName).ToLowerInvariant());
-        if (isVideoUpload2)
-        {
-            await queue.EnqueueAsync(new ProcessingJob(blob.Id, blob.FileName, blob.FilePath, safeContentType2, chatId, ProcessingJobType.VideoTranscoding));
-        }
 
         return Results.Ok(new
         {
@@ -986,8 +964,7 @@ var presignedPutQueryEndpoint = app.MapPut("/uploads/presigned", async (
     IOptions<EphemeralOptions> ephemeralOptions,
     IBlobService blobService,
     IThumbnailService thumbnailService,
-    IUploadNotificationService notificationService,
-    IBackgroundJobQueue queue) =>
+    IUploadNotificationService notificationService) =>
 {
     var token = context.Request.Query["token"].ToString();
     if (string.IsNullOrWhiteSpace(token)) return Results.BadRequest("no_token");
@@ -1051,7 +1028,7 @@ var presignedPutQueryEndpoint = app.MapPut("/uploads/presigned", async (
         {
             thumbnails = await thumbnailService.GenerateThumbnailsAsync(blob.Id, blob.FilePath, fileName);
             var thumbnailData = thumbnails.Select(t => new { t.Size, t.Width, t.Height, t.ContentType }).ToArray();
-            await notificationService.NotifyThumbnailsGeneratedAsync(blob.Id, thumbnailData);
+            await notificationService.NotifyThumbnailsGeneratedAsync(blob.ChatId, blob.Id, thumbnailData);
         }
 
         var fileInfo = new
@@ -1064,9 +1041,6 @@ var presignedPutQueryEndpoint = app.MapPut("/uploads/presigned", async (
             HasThumbnails = thumbnails.Any()
         };
         await notificationService.NotifyNewFileInChatAsync(chatId, fileInfo);
-
-        await queue.EnqueueAsync(new ProcessingJob(blob.Id, blob.FileName, blob.FilePath, blob.ContentType, chatId, ProcessingJobType.ContentScan));
-        await queue.EnqueueAsync(new ProcessingJob(blob.Id, blob.FileName, blob.FilePath, blob.ContentType, chatId, ProcessingJobType.CompressionAuto));
 
         return Results.Ok(new { Blob = blob, Thumbnails = thumbnails.Select(t => new { t.Size, t.Width, t.Height, t.ContentType }) });
     }
@@ -1089,7 +1063,7 @@ var presignedPutQueryEndpoint = app.MapPut("/uploads/presigned", async (
             {
                 thumbnails = await thumbnailService.GenerateThumbnailsAsync(blob.Id, blob.FilePath, fallbackFileName);
                 var thumbnailData = thumbnails.Select(t => new { t.Size, t.Width, t.Height, t.ContentType }).ToArray();
-                await notificationService.NotifyThumbnailsGeneratedAsync(blob.Id, thumbnailData);
+                await notificationService.NotifyThumbnailsGeneratedAsync(blob.ChatId, blob.Id, thumbnailData);
             }
 
             await notificationService.NotifyNewFileInChatAsync(fallbackChatId, new
@@ -1101,9 +1075,6 @@ var presignedPutQueryEndpoint = app.MapPut("/uploads/presigned", async (
                 Type = "file",
                 HasThumbnails = thumbnails.Any()
             });
-
-            await queue.EnqueueAsync(new ProcessingJob(blob.Id, blob.FileName, blob.FilePath, blob.ContentType ?? "application/octet-stream", fallbackChatId, ProcessingJobType.ContentScan));
-            await queue.EnqueueAsync(new ProcessingJob(blob.Id, blob.FileName, blob.FilePath, blob.ContentType ?? "application/octet-stream", fallbackChatId, ProcessingJobType.CompressionAuto));
 
             return Results.Ok(new { Blob = blob, Thumbnails = thumbnails.Select(t => new { t.Size, t.Width, t.Height, t.ContentType }) });
         }
@@ -1192,15 +1163,20 @@ var initiateChunkedEndpoint = app.MapPost("/chunked/initiate", [Authorize] async
     IChunkedUploadService chunkedService,
     HttpContext context,
     IJwtTokenService jwtService,
+    IOptions<UploadLimitsOptions> limits,
     long? chunkSize) =>
 {
-    if (string.IsNullOrEmpty(fileName) || totalSize <= 0)
-        return Results.BadRequest("Nieprawidłowe parametry");
+    if (string.IsNullOrWhiteSpace(fileName) || fileName.Length > 500)
+        return Results.BadRequest("Podaj nazwę pliku o długości do 500 znaków.");
+    if (string.IsNullOrWhiteSpace(chatId) || chatId.Length > 100)
+        return Results.BadRequest("Podaj identyfikator czatu o długości do 100 znaków.");
+    if (limits.Value.MaxFileSizeBytes > 0 && totalSize > limits.Value.MaxFileSizeBytes)
+        return Results.BadRequest("Plik przekracza dozwolony rozmiar.");
+    var partSize = chunkSize ?? TransferPlan.DefaultChunkSize;
+    if (TransferPlan.Create(totalSize, partSize) is TransferRefusal invalid)
+        return TransferResponses.Reject(invalid);
 
-    if (string.IsNullOrEmpty(chatId))
-        return Results.BadRequest("Brak chatId");
-    
-    // Check chat access (pomijamy w trybie Development dla anonimowych żądań)
+    // Development keeps its existing anonymous flow. Signed-in callers still need the chat.
     var isAuthenticated = context.User?.Identity?.IsAuthenticated == true;
     if (!(isDevelopment && !isAuthenticated))
     {
@@ -1212,7 +1188,7 @@ var initiateChunkedEndpoint = app.MapPost("/chunked/initiate", [Authorize] async
         fileName, 
         totalSize, 
         chatId, 
-        chunkSize ?? 4 * 1024 * 1024);
+        partSize);
 
     return Results.Ok(new
     {
@@ -1234,42 +1210,38 @@ app.MapPost("/chunked/{uploadId}/chunk/{chunkNumber:int}", async (
     string uploadId,
     int chunkNumber,
     IFormFile chunk,
-    IChunkedUploadService chunkedService,
+    IResumableUploadService chunkedService,
     IUploadNotificationService notificationService,
-    string? checksum) =>
+    string? checksum,
+    CancellationToken ct) =>
 {
-    if (chunk == null || chunk.Length == 0)
-        return Results.BadRequest("Brak kawałka do przesłania");
+    if (chunk is null || chunk.Length == 0)
+        return Results.BadRequest("Wybierz niepustą część.");
 
-    try
+    await using var stream = chunk.OpenReadStream();
+    var result = await chunkedService.StorePartAsync(uploadId, chunkNumber, stream, checksum, ct);
+    if (result is TransferRefusal refusal) return TransferResponses.Reject(refusal);
+    if (result is not ChunkInfo part) return Results.Problem();
+
+    var session = await chunkedService.GetUploadStatusAsync(uploadId);
+    if (session is null) return Results.NotFound("Nie znaleziono sesji.");
+    var progress = TransferResponses.Measure(session);
+    chunkUploadCounter.Add(1);
+    await TransferResponses.NotifyAsync(app.Logger, () =>
+        notificationService.NotifyChunkUploadedAsync(uploadId, chunkNumber, session.TotalChunks, progress.Percent));
+
+    return Results.Ok(new
     {
-        using var stream = chunk.OpenReadStream();
-        var chunkInfo = await chunkedService.UploadChunkAsync(uploadId, chunkNumber, stream, checksum);
-        chunkUploadCounter.Add(1, new KeyValuePair<string, object?>("uploadId", uploadId));
-        
-        // Pobierz informacje o sesji dla całkowitej liczby kawałków
-        var session = await chunkedService.GetUploadStatusAsync(uploadId);
-        if (session != null)
-        {
-            // Wyślij notyfikację o postępie
-            await notificationService.NotifyChunkUploadedAsync(uploadId, chunkNumber, session.TotalChunks);
-        }
-        
-        return Results.Ok(new
-        {
-            UploadId = uploadId,
-            ChunkNumber = chunkNumber,
-            ChunkSize = chunkInfo.ChunkSize,
-            Checksum = chunkInfo.Checksum,
-            Message = "Kawałek przesłany pomyślnie"
-        });
-    }
-    catch (Exception ex)
-    {
-        // Notyfikuj o błędzie
-        await notificationService.NotifyUploadFailedAsync(uploadId, ex.Message);
-        return Results.BadRequest($"Błąd przesyłania kawałka: {ex.Message}");
-    }
+        UploadId = uploadId,
+        ChunkNumber = chunkNumber,
+        part.ChunkSize,
+        part.Checksum,
+        progress.UploadedBytes,
+        progress.TotalBytes,
+        progress.Percent,
+        ConfirmedParts = progress.UploadedChunks.Length,
+        Message = "Zapisano część pliku."
+    });
 })
 .WithName("UploadChunk")
 .DisableAntiforgery();
@@ -1289,125 +1261,53 @@ app.MapMethods("/chunked/{uploadId}/chunk/{chunkNumber:int}", new[] { "HEAD" }, 
 // Finalizacja uploadu z notyfikacjami SignalR
 app.MapPost("/chunked/{uploadId}/finalize", async (
     string uploadId,
-    IChunkedUploadService chunkedService,
+    IResumableUploadService chunkedService,
     IUploadNotificationService notificationService,
-    IBlobService blobService,
     IOptions<EphemeralOptions> ephemeralOptions,
-    IBackgroundJobQueue queue) =>
+    CancellationToken ct) =>
 {
-    try
+    var session = await chunkedService.GetUploadStatusAsync(uploadId);
+    if (session is null) return Results.NotFound("Sesja nie istnieje.");
+    if (session.Status != UploadStatus.Completed)
+        await TransferResponses.NotifyAsync(app.Logger, () => notificationService.NotifyUploadFinalizingAsync(uploadId));
+
+    var expiry = ephemeralOptions.Value;
+    var result = await chunkedService.CompleteAsync(uploadId, ct, expiry.EnableDefaultExpiry ? expiry.DefaultTtl : null);
+    if (result is TransferRefusal refusal)
     {
-        // Pobierz info o sesji przed finalizacją
-        var session = await chunkedService.GetUploadStatusAsync(uploadId);
-        if (session == null)
-            return Results.NotFound("Sesja nie istnieje");
-
-        // Notyfikuj o rozpoczęciu finalizacji
-        await notificationService.NotifyUploadFinalizingAsync(uploadId);
-
-        // Finalizuj upload
-        var blob = await chunkedService.FinalizeUploadAsync(uploadId);
-
-        // Jeśli włączony domyślny TTL, ustaw expiry również dla plików chunked
-        if (ephemeralOptions.Value.EnableDefaultExpiry && ephemeralOptions.Value.DefaultTtl > TimeSpan.Zero)
-        {
-            await blobService.SetExpiryAsync(blob.Id, DateTime.UtcNow.Add(ephemeralOptions.Value.DefaultTtl));
-        }
-        
-        // Enqueue background jobs (scan + compression)
-        var safeContentType3 = blob.ContentType ?? "application/octet-stream";
-        await queue.EnqueueAsync(new ProcessingJob(blob.Id, blob.FileName, blob.FilePath, safeContentType3, session.ChatId!, ProcessingJobType.ContentScan));
-        await queue.EnqueueAsync(new ProcessingJob(blob.Id, blob.FileName, blob.FilePath, safeContentType3, session.ChatId!, ProcessingJobType.CompressionAuto));
-        bool isVideoFinal = (blob.ContentType?.StartsWith("video/", StringComparison.OrdinalIgnoreCase) == true) 
-                            || new[] { ".mp4", ".webm", ".mkv", ".mov", ".avi", ".wmv", ".flv" }
-                               .Contains(Path.GetExtension(blob.FileName).ToLowerInvariant());
-        if (isVideoFinal)
-        {
-            await queue.EnqueueAsync(new ProcessingJob(blob.Id, blob.FileName, blob.FilePath, safeContentType3, session.ChatId!, ProcessingJobType.VideoTranscoding));
-        }
-
-        // Notyfikuj o zakończeniu
-        await notificationService.NotifyUploadCompletedAsync(uploadId, blob.Id, blob.FileName, session.ChatId);
-        
-        return Results.Ok(new
-        {
-            BlobId = blob.Id,
-            FileName = blob.FileName,
-            Size = blob.Size,
-            Message = "Upload zakończony pomyślnie!"
-        });
+        await TransferResponses.NotifyAsync(app.Logger, () =>
+            notificationService.NotifyUploadFailedAsync(uploadId, refusal.Message));
+        return TransferResponses.Reject(refusal);
     }
-    catch (Exception ex)
-    {
-        // Notyfikuj o błędzie
-        await notificationService.NotifyUploadFailedAsync(uploadId, ex.Message);
-        return Results.BadRequest($"Błąd finalizacji: {ex.Message}");
-    }
+    if (result is ExistingFile retry) return TransferResponses.Ready(retry.Blob);
+    if (result is not NewFile file) return Results.Problem();
+
+    var blob = file.Blob;
+
+    await TransferResponses.NotifyAsync(app.Logger, () =>
+        notificationService.NotifyUploadCompletedAsync(uploadId, blob.Id, blob.FileName, session.ChatId));
+    return TransferResponses.Ready(blob);
 })
 .WithName("FinalizeChunkedUpload");
 
 // Status uploadu
-app.MapGet("/chunked/{uploadId}/status", async (
-    string uploadId,
-    IChunkedUploadService chunkedService) =>
-{
-    var session = await chunkedService.GetUploadStatusAsync(uploadId);
-    if (session == null)
-        return Results.NotFound("Sesja nie istnieje");
-
-    var uploadedChunks = await chunkedService.GetUploadedChunksAsync(uploadId);
-    
-    return Results.Ok(new
-    {
-        UploadId = session.UploadId,
-        FileName = session.FileName,
-        Status = session.Status.ToString(),
-        Progress = $"{uploadedChunks.Count}/{session.TotalChunks}",
-        UploadedChunks = uploadedChunks,
-        MissingChunks = Enumerable.Range(0, session.TotalChunks).Except(uploadedChunks).ToList(),
-        CreatedAt = session.CreatedAt,
-        CompletedAt = session.CompletedAt,
-        FinalBlobId = session.FinalBlobId
-    });
-})
+app.MapGet("/chunked/{uploadId}/status", async (string uploadId, IChunkedUploadService service) =>
+    await service.GetUploadStatusAsync(uploadId) is { } session
+        ? TransferResponses.Status(session) : Results.NotFound("Sesja nie istnieje."))
 .WithName("GetChunkedUploadStatus");
 
-// Resume info - zwróć listę już przesłanych kawałków i parametry sesji (MVP Resume)
-app.MapGet("/chunked/{uploadId}/resume", async (
-    string uploadId,
-    IChunkedUploadService chunkedService) =>
-{
-    var session = await chunkedService.GetUploadStatusAsync(uploadId);
-    if (session == null)
-        return Results.NotFound("Sesja nie istnieje");
-
-    var uploadedChunks = await chunkedService.GetUploadedChunksAsync(uploadId);
-    return Results.Ok(new
-    {
-        UploadId = session.UploadId,
-        FileName = session.FileName,
-        TotalSize = session.TotalSize,
-        TotalChunks = session.TotalChunks,
-        ChunkSize = session.ChunkSize,
-        UploadedChunks = uploadedChunks
-    });
-})
+app.MapGet("/chunked/{uploadId}/resume", async (string uploadId, IChunkedUploadService service) =>
+    await service.GetUploadStatusAsync(uploadId) is { } session
+        ? TransferResponses.Status(session) : Results.NotFound("Sesja nie istnieje."))
 .WithName("ResumeChunkedUpload");
 
-// Podaj kolejny brakujący kawałek do wysłania (ułatwia klientom wznowienie)
-app.MapGet("/chunked/{uploadId}/next-missing", async (
-    string uploadId,
-    IChunkedUploadService chunkedService) =>
+app.MapGet("/chunked/{uploadId}/next-missing", async (string uploadId, IChunkedUploadService service) =>
 {
-    var session = await chunkedService.GetUploadStatusAsync(uploadId);
-    if (session == null)
-        return Results.NotFound("Sesja nie istnieje");
-
-    var uploaded = await chunkedService.GetUploadedChunksAsync(uploadId);
-    var missing = Enumerable.Range(0, session.TotalChunks).Except(uploaded);
-    var next = missing.FirstOrDefault();
-    var hasMissing = missing.Any();
-    return Results.Ok(new { HasMissing = hasMissing, NextChunk = hasMissing ? next : -1 });
+    var session = await service.GetUploadStatusAsync(uploadId);
+    if (session is null) return Results.NotFound("Sesja nie istnieje.");
+    var progress = TransferResponses.Measure(session);
+    var hasMissing = progress.MissingChunks.Length > 0 && TransferResponses.CanResume(session);
+    return Results.Ok(new { HasMissing = hasMissing, NextChunk = hasMissing ? progress.MissingChunks[0] : -1 });
 })
 .WithName("GetNextMissingChunk");
 
@@ -1454,12 +1354,12 @@ app.MapDelete("/chunked/{uploadId}", async (
     IChunkedUploadService chunkedService,
     IUploadNotificationService notificationService) =>
 {
-    var success = await chunkedService.CancelUploadAsync(uploadId);
-    if (!success)
-        return Results.NotFound("Sesja nie istnieje");
+    if (!await chunkedService.CancelUploadAsync(uploadId))
+        return await chunkedService.GetUploadStatusAsync(uploadId) is null
+            ? Results.NotFound("Sesja nie istnieje.")
+            : Results.Conflict("Nie można anulować przesłanego pliku.");
 
-    // Notyfikuj o anulowaniu
-    await notificationService.NotifyUploadCancelledAsync(uploadId);
+    await TransferResponses.NotifyAsync(app.Logger, () => notificationService.NotifyUploadCancelledAsync(uploadId));
 
     return Results.Ok(new { Message = "Upload anulowany" });
 })
@@ -1470,18 +1370,14 @@ app.MapDelete("/chunked/{uploadId}", async (
 // Pobierz miniaturkę w określonym rozmiarze
 app.MapGet("/thumbnails/{blobId}/{size}", async (string blobId, string size, IThumbnailService thumbnailService, HttpContext context) =>
 {
-    if (!Enum.TryParse<ThumbnailSize>(size, true, out var thumbnailSize))
+    if (!Enum.TryParse<ThumbnailSize>(size, true, out var thumbnailSize) || !Enum.IsDefined(thumbnailSize))
         return Results.BadRequest("Nieprawidłowy rozmiar miniaturki. Dostępne: Small, Medium, Large");
 
-    var stream = await thumbnailService.GetThumbnailAsync(blobId, thumbnailSize);
-    if (stream == null)
-        return Results.NotFound("Miniaturka nie istnieje");
-
-    var thumbnail = await thumbnailService.GetThumbnailInfosAsync(blobId);
-    var thumbInfo = thumbnail.FirstOrDefault(t => t.Size == thumbnailSize);
-    // Cache long-term
-    context.Response.Headers["Cache-Control"] = "public, max-age=31536000, immutable";
-    return Results.File(stream, thumbInfo?.ContentType ?? "image/webp");
+    var thumbnail = await thumbnailService.OpenThumbnailAsync(blobId, thumbnailSize);
+    if (thumbnail is null) return Results.NotFound("Miniaturka nie istnieje.");
+    // The requested size can be regenerated with a different format or quality.
+    context.Response.Headers.CacheControl = "private, no-store";
+    return Results.File(thumbnail.Stream, thumbnail.ContentType);
 })
 .WithName("GetThumbnail");
 
@@ -1515,14 +1411,14 @@ app.MapPost("/thumbnails/{blobId}/generate", async (
     if (!thumbnailService.SupportsThumbnails(blob.FileName))
         return Results.BadRequest("Plik nie obsługuje miniaturek");
 
-    if (blob.IsDeleted || (blob.ExpiresAt != null && blob.ExpiresAt <= DateTime.UtcNow))
+    if (!blob.IsVisibleAt(DateTime.UtcNow))
         return Results.BadRequest("Blob niedostępny");
 
     var thumbnails = await thumbnailService.GenerateThumbnailsAsync(blob.Id, blob.FilePath, blob.FileName);
     
     // Notyfikuj o gotowych miniaturkach
     var thumbnailData = thumbnails.Select(t => new { t.Size, t.Width, t.Height, t.ContentType }).ToArray();
-    await notificationService.NotifyThumbnailsGeneratedAsync(blobId, thumbnailData);
+    await notificationService.NotifyThumbnailsGeneratedAsync(blob.ChatId, blobId, thumbnailData);
     
     return Results.Ok(new 
     { 
@@ -1549,7 +1445,11 @@ app.MapDelete("/files/{blobId}/soft", async (string blobId, IBlobService blobSer
 {
     DateTime? effectiveHideAt = hideAt;
     if (visibleFor.HasValue && visibleFor.Value > TimeSpan.Zero)
-        effectiveHideAt = DateTime.UtcNow.Add(visibleFor.Value);
+    {
+        if (!BlobLifetime.TryAdd(DateTime.UtcNow, visibleFor.Value, out var end))
+            return Results.BadRequest("Czas widoczności jest poza zakresem.");
+        effectiveHideAt = end;
+    }
     var ok = await blobService.SoftDeleteAsync(blobId, effectiveHideAt);
     return ok ? Results.Ok(new { Message = "Soft-deleted", HideAt = effectiveHideAt }) : Results.NotFound();
 })
@@ -1598,7 +1498,7 @@ app.MapGet("/compression/{blobId}/video-variants", async (string blobId, ICompre
     var all = await compressionService.GetCompressionInfosAsync(blobId);
     var variants = all
         .Where(c => c.CompressionType == CompressionType.VideoOptimization && c.Status == CompressionStatus.Completed && !string.IsNullOrEmpty(c.VariantLabel))
-        .Select(c => new { c.VariantLabel, c.BitrateKbps, c.FilePath })
+        .Select(c => new { c.VariantLabel, c.BitrateKbps, c.Width, c.Height, c.FilePath })
         .OrderBy(v => v.BitrateKbps)
         .ToList();
     return Results.Ok(variants);

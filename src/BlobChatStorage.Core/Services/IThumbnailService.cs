@@ -2,6 +2,8 @@ using BlobChatStorage.Core.Models;
 
 namespace BlobChatStorage.Core.Services;
 
+public sealed record ThumbnailRead(Stream Stream, string ContentType);
+
 public interface IThumbnailService
 {
     /// <summary>
@@ -18,6 +20,14 @@ public interface IThumbnailService
     /// Pobiera miniaturkę o określonym rozmiarze
     /// </summary>
     Task<Stream?> GetThumbnailAsync(string blobId, ThumbnailSize size);
+
+    // Keep existing third-party implementations source compatible.
+    async Task<ThumbnailRead?> OpenThumbnailAsync(string blobId, ThumbnailSize size)
+    {
+        var info = (await GetThumbnailInfosAsync(blobId)).FirstOrDefault(t => t.Size == size);
+        if (info is null || await GetThumbnailAsync(blobId, size) is not { } stream) return null;
+        return new ThumbnailRead(stream, info.ContentType);
+    }
     
     /// <summary>
     /// Pobiera informacje o miniaturkach dla danego bloba

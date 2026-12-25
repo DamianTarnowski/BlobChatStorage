@@ -5,7 +5,7 @@ public interface IUploadNotificationService
     /// <summary>
     /// Notyfikacja o postępie uploadu kawałka
     /// </summary>
-    Task NotifyChunkUploadedAsync(string uploadId, int chunkNumber, int totalChunks);
+    Task NotifyChunkUploadedAsync(string uploadId, int chunkNumber, int totalChunks, double progressPercent);
 
     /// <summary>
     /// Notyfikacja o rozpoczęciu finalizacji uploadu
@@ -30,7 +30,7 @@ public interface IUploadNotificationService
     /// <summary>
     /// Notyfikacja o gotowych miniaturkach
     /// </summary>
-    Task NotifyThumbnailsGeneratedAsync(string blobId, object[] thumbnails);
+    Task NotifyThumbnailsGeneratedAsync(string chatId, string blobId, object[] thumbnails);
 
     /// <summary>
     /// Notyfikacja o nowym pliku w czacie (dla innych użytkowników)

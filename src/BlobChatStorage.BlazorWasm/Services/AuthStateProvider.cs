@@ -12,7 +12,9 @@ public class AuthStateProvider : AuthenticationStateProvider
         _store = store;
     }
 
-    public override async Task<AuthenticationState> GetAuthenticationStateAsync()
+    public override Task<AuthenticationState> GetAuthenticationStateAsync() => ReadStateAsync();
+
+    private async Task<AuthenticationState> ReadStateAsync()
     {
         var (access, _) = await _store.GetAsync();
         if (string.IsNullOrWhiteSpace(access))
@@ -24,7 +26,7 @@ public class AuthStateProvider : AuthenticationStateProvider
         return new AuthenticationState(new ClaimsPrincipal(identity));
     }
 
-    public void NotifyAuthChanged() => NotifyAuthenticationStateChanged(GetAuthenticationStateAsync());
+    public void NotifyAuthChanged() => NotifyAuthenticationStateChanged(ReadStateAsync());
 }
 
 

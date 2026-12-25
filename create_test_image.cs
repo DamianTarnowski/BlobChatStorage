@@ -1,13 +1,9 @@
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.PixelFormats;
-using SixLabors.ImageSharp.Processing;
+#:package Magick.NET-Q8-AnyCPU@15.1.2
 
-// Stwórz 200x200 kolorowy obraz testowy
-using var image = new Image<Rgba32>(200, 200);
+using ImageMagick;
+using ImageMagick.Drawing;
 
-image.Mutate(x => x
-    .BackgroundColor(Color.LightBlue)
-    .Fill(Color.Red, new Rectangle(50, 50, 100, 100)));
-
-await image.SaveAsJpegAsync("test_image.jpg");
-Console.WriteLine("Test image created: test_image.jpg");
+using var image = new MagickImage(MagickColors.LightBlue, 200, 200);
+new Drawables().FillColor(MagickColors.Red).Rectangle(50, 50, 149, 149).Draw(image);
+await image.WriteAsync("test_image.jpg", MagickFormat.Jpeg);
+Console.WriteLine("Zapisano plik test_image.jpg.");
