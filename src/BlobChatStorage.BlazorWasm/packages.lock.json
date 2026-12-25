@@ -18,6 +18,12 @@
           "Microsoft.AspNetCore.Components": "11.0.1"
         }
       },
+      "Microsoft.AspNetCore.Components.Gateway": {
+        "type": "Direct",
+        "requested": "[11.0.1, )",
+        "resolved": "11.0.1",
+        "contentHash": "/dznL5/u3YpKoBKk90XBeaWe6KPg88O6o46gQ2m3BBRhBDHzmp7+tOoy9H7pW/jBlTZtoYG0dDzv2ve/fIaAMA=="
+      },
       "Microsoft.AspNetCore.Components.WebAssembly": {
         "type": "Direct",
         "requested": "[11.0.1, )",
@@ -32,12 +38,6 @@
           "Microsoft.Extensions.Logging": "11.0.1",
           "Microsoft.JSInterop.WebAssembly": "11.0.1"
         }
-      },
-      "Microsoft.AspNetCore.Components.WebAssembly.DevServer": {
-        "type": "Direct",
-        "requested": "[11.0.1, )",
-        "resolved": "11.0.1",
-        "contentHash": "+nI8nl9t9HGKYK+PwzuPKEAeIAood5KJoa0ayY9oUMVii6UzMExOohhqipJYBQ1cz8n3i9wBFmMgKRaCoDxqng=="
       },
       "Microsoft.AspNetCore.SignalR.Client": {
         "type": "Direct",
