@@ -361,3 +361,24 @@ MigrationBackup/
 
 # Fody - auto-generated XML schema
 FodyWeavers.xsd
+
+# Local uploads, temporary chunks and SQLite sidecars
+/storage/
+/src/BlobChatStorage.Api/storage/
+*.db
+*.db-auth
+*.db-*
+*.sqlite
+*.sqlite3
+*.sqlite-shm
+*.sqlite-wal
+
+# Local configuration and generated evidence
+appsettings.Local.json
+.env
+.env.*
+!.env.example
+/artifacts/
+**/node_modules/
+**/playwright-report/
+**/test-results/
