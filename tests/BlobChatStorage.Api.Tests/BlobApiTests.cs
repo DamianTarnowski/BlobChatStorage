@@ -156,9 +156,7 @@ public class BlobApiTests : IClassFixture<BlobApiFactory>
     [Fact]
     public async Task Signed_Download_ShouldWork_And_ValidateToken()
     {
-        // Login admin to get JWT
-        var loginPayload = new { Email = "admin@demo.com", Password = "admin123" };
-        using var loginResp = await _factory.LoginAsync(_client, loginPayload.Password, administrator: true);
+        using var loginResp = await _factory.LoginAsync(_client, administrator: true);
         loginResp.EnsureSuccessStatusCode();
         var loginJson = await loginResp.Content.ReadAsStringAsync();
         var loginRoot = JsonDocument.Parse(loginJson).RootElement;
@@ -207,9 +205,7 @@ public class BlobApiTests : IClassFixture<BlobApiFactory>
     [Fact]
     public async Task Presigned_Upload_ShouldWork_And_Reject_BadMime()
     {
-        // Login user
-        var loginPayload = new { Email = "user@demo.com", Password = "user123" };
-        using var loginResp = await _factory.LoginAsync(_client, loginPayload.Password, administrator: false);
+        using var loginResp = await _factory.LoginAsync(_client, administrator: false);
         loginResp.EnsureSuccessStatusCode();
         var loginJson = await loginResp.Content.ReadAsStringAsync();
         var loginRoot = JsonDocument.Parse(loginJson).RootElement;
@@ -278,9 +274,7 @@ public class BlobApiTests : IClassFixture<BlobApiFactory>
     [Fact]
     public async Task Admin_Endpoints_ShouldRespond()
     {
-        // Login admin
-        var loginPayload = new { Email = "admin@demo.com", Password = "admin123" };
-        using var loginResp = await _factory.LoginAsync(_client, loginPayload.Password, administrator: true);
+        using var loginResp = await _factory.LoginAsync(_client, administrator: true);
         loginResp.EnsureSuccessStatusCode();
         var loginJson = await loginResp.Content.ReadAsStringAsync();
         var loginRoot = JsonDocument.Parse(loginJson).RootElement;

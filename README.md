@@ -26,9 +26,15 @@ Use a fresh checkout, the .NET 11 SDK and a local development environment withou
 
 `dotnet build BlobChatStorage.slnf -c Release --no-restore`
 
-Start the API at `http://localhost:5139` in one terminal. The dedicated `demo` profiles pair the local API and the browser client without using the database settings from the older IDE profiles. The development server allows anonymous sample transfers, so keep it on loopback and use synthetic files.
+For a new local profile, initialize the two signing settings once. The command writes only missing values to the .NET development store outside the checkout. It creates no users.
+
+`dotnet run --project src/BlobChatStorage.Api -c Release --no-build --launch-profile demo -- --init-local`
+
+Start the API at `http://localhost:5139`. The demo permits anonymous sample transfers. Use loopback and disposable files.
 
 `dotnet run --project src/BlobChatStorage.Api -c Release --no-build --launch-profile demo`
+
+The [local setup guide](docs/LOCAL_SETUP.md) covers existing stores, optional administrator accounts and a separate PostgreSQL database. The example below uses SQLite.
 
 In a second terminal start the browser client.
 
@@ -47,6 +53,7 @@ For your own file, reselect the original after a refresh. The client checks its 
 
 | Question | Code and evidence |
 | --- | --- |
+| What runs before the first upload? | [Configuration](src/BlobChatStorage.Api/StartupSettings.cs) and [startup tests](tests/BlobChatStorage.Api.Tests/StartupTests.cs) show how a fresh store differs from a restart. |
 | How is progress calculated? | [Part sizes and receipts](src/BlobChatStorage.Core/Models/TransferPlan.cs) |
 | What if a part arrives twice? | [Immutable part receipts](src/BlobChatStorage.Core/Services/SqliteChunkedUploadService.cs) and [concurrent retry cases](tests/BlobChatStorage.Core.Tests/Services/ResumableTransferTests.cs) |
 | What if the completion response gets lost? | [The API](src/BlobChatStorage.Api/TransferResponses.cs) returns the existing file on retry. [The browser test](tests/browser/transfer.cjs) drops a real response after the commit. |

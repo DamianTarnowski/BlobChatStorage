@@ -24,9 +24,15 @@ Użyj świeżej kopii repozytorium i SDK .NET 11. Wybierz lokalne środowisko be
 
 `dotnet build BlobChatStorage.slnf -c Release --no-restore`
 
-W pierwszym terminalu uruchom API na `http://localhost:5139`. Profile `demo` łączą lokalnego klienta z serwerem i pomijają ustawienia bazy ze starszych profili IDE. Tryb deweloperski pozwala anonimowo wysłać próbkę, dlatego używaj adresu lokalnego i danych testowych.
+W nowym profilu przygotuj dwa lokalne ustawienia podpisu. Polecenie dopisuje tylko brakujące wartości w magazynie deweloperskim .NET poza repozytorium. Nie tworzy kont.
+
+`dotnet run --project src/BlobChatStorage.Api -c Release --no-build --launch-profile demo -- --init-local`
+
+Uruchom API pod adresem `http://localhost:5139`. Profil demonstracyjny pozwala na anonimowe transfery. Używaj go na komputerze lokalnym z plikami testowymi.
 
 `dotnet run --project src/BlobChatStorage.Api -c Release --no-build --launch-profile demo`
+
+Przykład korzysta z SQLite. [Instrukcja konfiguracji](docs/LOCAL_SETUP.md) opisuje również istniejący magazyn, opcjonalne konto administratora i PostgreSQL.
 
 W drugim terminalu uruchom klienta, a następnie otwórz stronę.
 
@@ -45,6 +51,7 @@ Jeśli wysyłasz własny plik, po odświeżeniu wskaż go ponownie. Klient spraw
 
 | Pytanie | Gdzie sprawdzić |
 | --- | --- |
+| Co się dzieje przed pierwszą wysyłką? | [Konfiguracja](src/BlobChatStorage.Api/StartupSettings.cs) i [testy startu](tests/BlobChatStorage.Api.Tests/StartupTests.cs) obejmują nowy magazyn i powtórne uruchomienie. |
 | Jak klient oblicza postęp? | [Plan i potwierdzone części](src/BlobChatStorage.Core/Models/TransferPlan.cs) |
 | Co, jeśli część dotrze dwa razy? | [Zapis potwierdzenia](src/BlobChatStorage.Core/Services/SqliteChunkedUploadService.cs) i [testy równoległych operacji](tests/BlobChatStorage.Core.Tests/Services/ResumableTransferTests.cs) |
 | Co, jeśli serwer zapisze plik, ale odpowiedź zaginie? | [API](src/BlobChatStorage.Api/TransferResponses.cs) zwraca przy ponowieniu ten sam identyfikator. [Test przeglądarki](tests/browser/transfer.cjs) przerywa odbiór rzeczywistej odpowiedzi. |

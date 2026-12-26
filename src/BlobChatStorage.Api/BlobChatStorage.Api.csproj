@@ -2,6 +2,7 @@
 
   <PropertyGroup>
     <TargetFramework>net11.0</TargetFramework>
+    <UserSecretsId>BlobChatStorage.Api-3dcef273-d9a4-4fa2-9367-8992fea291b8</UserSecretsId>
     <!-- Runtime payloads and local SQLite files must never enter a publish directory. -->
     <DefaultItemExcludes>$(DefaultItemExcludes);storage/**</DefaultItemExcludes>
     <Nullable>enable</Nullable>

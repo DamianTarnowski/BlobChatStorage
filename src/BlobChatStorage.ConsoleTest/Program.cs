@@ -19,25 +19,18 @@ namespace BlobChatStorage.ConsoleTest
             WriteBanner();
             Console.WriteLine("Wybierz scenariusze do uruchomienia. 0 = wszystkie, Q = wyjście\n");
 
-            // Pre-login (domyślny user i admin) – ułatwia większość scenariuszy
-            var userEmail = "user@demo.com";
-            var userPass = "user123";
-            var adminEmail = "admin@demo.com";
-            var adminPass = "admin123";
-
-            var userToken = await GetJwtToken(userEmail, userPass);
+            var userToken = await GetJwtToken();
             if (string.IsNullOrEmpty(userToken))
-            {
-                Console.WriteLine("[ERR] Nie udało się zalogować użytkownika domyślnego.");
-            }
-            var adminToken = await GetJwtToken(adminEmail, adminPass);
+                Console.WriteLine("Brak sesji użytkownika. Sprawdź BLOBCHAT_USER_EMAIL i BLOBCHAT_USER_PASSWORD.");
+            var adminToken = await GetJwtToken(administrator: true);
 
             while (true)
             {
                 PrintMenu();
                 Console.Write("Twój wybór: ");
                 var input = Console.ReadLine()?.Trim();
-                if (string.IsNullOrEmpty(input)) continue;
+                if (input is null) break;
+                if (input.Length == 0) continue;
 
                 if (string.Equals(input, "q", StringComparison.OrdinalIgnoreCase))
                     break;
@@ -178,13 +171,13 @@ namespace BlobChatStorage.ConsoleTest
         {
             Console.WriteLine("[ALL] Start kompletnego przebiegu\n");
             await RunAuthScenario();
-            await RunBasicUploadScenario(userToken ?? await GetJwtToken("user@demo.com", "user123"));
-            await RunChunkedUploadScenario(userToken ?? await GetJwtToken("user@demo.com", "user123"));
-            await RunThumbnailScenario(userToken ?? await GetJwtToken("user@demo.com", "user123"));
-            await RunCompressionEndToEnd(userToken ?? await GetJwtToken("user@demo.com", "user123"));
+            await RunBasicUploadScenario(userToken ?? await GetJwtToken());
+            await RunChunkedUploadScenario(userToken ?? await GetJwtToken());
+            await RunThumbnailScenario(userToken ?? await GetJwtToken());
+            await RunCompressionEndToEnd(userToken ?? await GetJwtToken());
             if (!string.IsNullOrEmpty(adminToken))
                 await ListAllFilesAsAdmin(adminToken);
-            var ensured = userToken ?? await GetJwtToken("user@demo.com", "user123");
+            var ensured = userToken ?? await GetJwtToken();
             await RunPresignedUploadScenario(ensured);
             await RunSignedDownloadScenario(ensured);
             await RunChunkedResumeScenario(ensured);
@@ -204,7 +197,7 @@ namespace BlobChatStorage.ConsoleTest
             if (string.IsNullOrEmpty(token))
             {
                 Console.WriteLine("[UPLOAD] Brak tokenu użytkownika – próbuję zalogować...");
-                token = await GetJwtToken("user@demo.com", "user123");
+                token = await GetJwtToken();
                 if (string.IsNullOrEmpty(token))
                 {
                     Console.WriteLine("[UPLOAD] Nie udało się uzyskać tokenu – przerwano.");
@@ -225,7 +218,7 @@ namespace BlobChatStorage.ConsoleTest
             Console.WriteLine("[COMP] Kompresja end-to-end na świeżo wgranym pliku tekstowym");
             if (string.IsNullOrEmpty(token))
             {
-                token = await GetJwtToken("user@demo.com", "user123");
+                token = await GetJwtToken();
                 if (string.IsNullOrEmpty(token))
                 {
                     Console.WriteLine("[COMP] Nie udało się uzyskać tokenu – przerwano.");
@@ -245,7 +238,7 @@ namespace BlobChatStorage.ConsoleTest
             Console.WriteLine("[VIDEO] Upload → polling kompresji → download wariantu");
             if (string.IsNullOrEmpty(token))
             {
-                token = await GetJwtToken("user@demo.com", "user123");
+                token = await GetJwtToken();
                 if (string.IsNullOrEmpty(token)) { Console.WriteLine("[VIDEO] Brak tokenu – przerwano."); return; }
             }
             _httpClient.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
@@ -295,7 +288,7 @@ namespace BlobChatStorage.ConsoleTest
             Console.WriteLine("[PRESIGNED] Presign → PUT → verify");
             if (string.IsNullOrEmpty(token))
             {
-                token = await GetJwtToken("user@demo.com", "user123");
+                token = await GetJwtToken();
                 if (string.IsNullOrEmpty(token)) { Console.WriteLine("[PRESIGNED] Brak tokenu – przerwano."); return; }
             }
             _httpClient.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
@@ -319,7 +312,7 @@ namespace BlobChatStorage.ConsoleTest
             Console.WriteLine("[SIGNED] POST signed-url → GET /signed/{token}");
             if (string.IsNullOrEmpty(token))
             {
-                token = await GetJwtToken("user@demo.com", "user123");
+                token = await GetJwtToken();
                 if (string.IsNullOrEmpty(token)) { Console.WriteLine("[SIGNED] Brak tokenu – przerwano."); return; }
             }
             // najpierw wgraj plik
@@ -347,7 +340,7 @@ namespace BlobChatStorage.ConsoleTest
             Console.WriteLine("[SIGNED-ONCE] POST signed-url?once=true → 2x GET /signed/{token}");
             if (string.IsNullOrEmpty(token))
             {
-                token = await GetJwtToken("user@demo.com", "user123");
+                token = await GetJwtToken();
                 if (string.IsNullOrEmpty(token)) { Console.WriteLine("[SIGNED-ONCE] Brak tokenu – przerwano."); return; }
             }
             var blobId = await UploadFile(token!, "once.txt", "Once content");
@@ -369,7 +362,7 @@ namespace BlobChatStorage.ConsoleTest
         private static async Task RunPreviewScenario(string? token)
         {
             Console.WriteLine("[PREVIEW] Upload → GET /preview/{blobId}");
-            if (string.IsNullOrEmpty(token)) { token = await GetJwtToken("user@demo.com", "user123"); if (string.IsNullOrEmpty(token)) return; }
+            if (string.IsNullOrEmpty(token)) { token = await GetJwtToken(); if (string.IsNullOrEmpty(token)) return; }
             var blobId = await UploadFile(token!, "preview.txt", "Preview content");
             if (string.IsNullOrEmpty(blobId)) return;
             _httpClient.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
@@ -380,7 +373,7 @@ namespace BlobChatStorage.ConsoleTest
         private static async Task RunVideoVariantsScenario(string? token)
         {
             Console.WriteLine("[VIDEO-VARIANTS] Upload → poll /compression/{blobId}/video-variants");
-            if (string.IsNullOrEmpty(token)) { token = await GetJwtToken("user@demo.com", "user123"); if (string.IsNullOrEmpty(token)) return; }
+            if (string.IsNullOrEmpty(token)) { token = await GetJwtToken(); if (string.IsNullOrEmpty(token)) return; }
             _httpClient.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
 
             var videoPath = FindFirstExisting(new[] { "sample-video.mp4", "sample.mp4", "video.mp4", "sample.webm" });
@@ -422,7 +415,7 @@ namespace BlobChatStorage.ConsoleTest
         private static async Task RunChunkedResumeScenario(string? token)
         {
             Console.WriteLine("[RESUME] Upload połowy → /resume → dokończ → HEAD probe");
-            if (string.IsNullOrEmpty(token)) { token = await GetJwtToken("user@demo.com", "user123"); if (string.IsNullOrEmpty(token)) return; }
+            if (string.IsNullOrEmpty(token)) { token = await GetJwtToken(); if (string.IsNullOrEmpty(token)) return; }
             _httpClient.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
 
             var totalSize = 1_200_000;
@@ -483,7 +476,7 @@ namespace BlobChatStorage.ConsoleTest
         private static async Task RunEtagScenario(string? token)
         {
             Console.WriteLine("[ETAG] If-None-Match 304 test");
-            if (string.IsNullOrEmpty(token)) { token = await GetJwtToken("user@demo.com", "user123"); if (string.IsNullOrEmpty(token)) return; }
+            if (string.IsNullOrEmpty(token)) { token = await GetJwtToken(); if (string.IsNullOrEmpty(token)) return; }
             var blobId = await UploadFile(token!, "etag_console.txt", "etag");
             if (string.IsNullOrEmpty(blobId)) return;
             _httpClient.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
@@ -499,7 +492,7 @@ namespace BlobChatStorage.ConsoleTest
         private static async Task RunSignalRScenario(string? token)
         {
             Console.WriteLine("[SIG] Połączenie z /uploadHub i subskrypcja zdarzeń");
-            if (string.IsNullOrEmpty(token)) { token = await GetJwtToken("user@demo.com", "user123"); if (string.IsNullOrEmpty(token)) return; }
+            if (string.IsNullOrEmpty(token)) { token = await GetJwtToken(); if (string.IsNullOrEmpty(token)) return; }
             var hub = new HubConnectionBuilder()
                 .WithUrl(new Uri(_httpClient.BaseAddress!, "/uploadHub"), opts =>
                 {
@@ -525,12 +518,23 @@ namespace BlobChatStorage.ConsoleTest
 
         private static async Task ValidateAndRefreshToken()
         {
-            // Weryfikacja tokenu
+            var credentials = ReadAccount(administrator: false);
+            if (credentials is null)
+            {
+                Console.WriteLine("Podaj BLOBCHAT_USER_EMAIL i BLOBCHAT_USER_PASSWORD.");
+                return;
+            }
+
             var validateResp = await _httpClient.GetAsync("/auth/validate");
             Console.WriteLine($"Validate token status: {validateResp.StatusCode}");
 
             // Pobierz tokeny świeże (z loginu)
-            var login = await _httpClient.PostAsJsonAsync("/auth/login", new LoginRequest { Email = "user@demo.com", Password = "user123" });
+            using var login = await _httpClient.PostAsJsonAsync("/auth/login", credentials);
+            if (!login.IsSuccessStatusCode)
+            {
+                Console.WriteLine("Logowanie nie powiodło się.");
+                return;
+            }
             var tokenData = await login.Content.ReadFromJsonAsync<TokenData>();
             if (tokenData?.RefreshToken != null)
             {
@@ -539,10 +543,20 @@ namespace BlobChatStorage.ConsoleTest
             }
         }
 
-        private static async Task<string?> GetJwtToken(string email, string password)
+        private static LoginRequest? ReadAccount(bool administrator)
         {
-            var loginRequest = new LoginRequest { Email = email, Password = password };
-            var response = await _httpClient.PostAsJsonAsync("/auth/login", loginRequest);
+            var prefix = administrator ? "BLOBCHAT_ADMIN_" : "BLOBCHAT_USER_";
+            var email = Environment.GetEnvironmentVariable(prefix + "EMAIL")?.Trim();
+            var password = Environment.GetEnvironmentVariable(prefix + "PASSWORD");
+            if (string.IsNullOrEmpty(email) || string.IsNullOrWhiteSpace(password)) return null;
+            return new LoginRequest { Email = email, Password = password };
+        }
+
+        private static async Task<string?> GetJwtToken(bool administrator = false)
+        {
+            var loginRequest = ReadAccount(administrator);
+            if (loginRequest is null) return null;
+            using var response = await _httpClient.PostAsJsonAsync("/auth/login", loginRequest);
 
             if (response.IsSuccessStatusCode)
             {
@@ -719,7 +733,7 @@ namespace BlobChatStorage.ConsoleTest
         private static async Task RunModuleUploads(string? token)
         {
             Console.WriteLine("[MODULE:UPLOADS]");
-            var ensured = token ?? await GetJwtToken("user@demo.com", "user123");
+            var ensured = token ?? await GetJwtToken();
             if (string.IsNullOrEmpty(ensured)) { Console.WriteLine("[MODULE:UPLOADS] Brak tokenu – przerwano."); return; }
             await RunBasicUploadScenario(ensured);
             await RunChunkedUploadScenario(ensured);
@@ -729,7 +743,7 @@ namespace BlobChatStorage.ConsoleTest
         private static async Task RunModuleMultimedia(string? token)
         {
             Console.WriteLine("[MODULE:MULTIMEDIA]");
-            var ensured = token ?? await GetJwtToken("user@demo.com", "user123");
+            var ensured = token ?? await GetJwtToken();
             if (string.IsNullOrEmpty(ensured)) { Console.WriteLine("[MODULE:MULTIMEDIA] Brak tokenu – przerwano."); return; }
             await RunThumbnailScenario(ensured);
             await RunCompressionEndToEnd(ensured);
@@ -739,7 +753,7 @@ namespace BlobChatStorage.ConsoleTest
         private static async Task RunModuleLinks(string? token)
         {
             Console.WriteLine("[MODULE:LINKS]");
-            var ensured = token ?? await GetJwtToken("user@demo.com", "user123");
+            var ensured = token ?? await GetJwtToken();
             if (string.IsNullOrEmpty(ensured)) { Console.WriteLine("[MODULE:LINKS] Brak tokenu – przerwano."); return; }
             await RunPresignedUploadScenario(ensured);
             await RunSignedDownloadScenario(ensured);
@@ -749,7 +763,7 @@ namespace BlobChatStorage.ConsoleTest
         private static async Task RunModuleAdmin(string? userToken, string? adminToken)
         {
             Console.WriteLine("[MODULE:ADMIN]");
-            var ensuredAdmin = adminToken ?? await GetJwtToken("admin@demo.com", "admin123");
+            var ensuredAdmin = adminToken ?? await GetJwtToken(administrator: true);
             if (!string.IsNullOrEmpty(ensuredAdmin))
             {
                 await ListAllFilesAsAdmin(ensuredAdmin);
@@ -854,7 +868,7 @@ namespace BlobChatStorage.ConsoleTest
 
             if (string.IsNullOrEmpty(token))
             {
-                token = await GetJwtToken("user@demo.com", "user123");
+                token = await GetJwtToken();
                 if (string.IsNullOrEmpty(token)) { Console.WriteLine("[STRESS] Brak tokenu – przerwano."); return; }
             }
 

@@ -11,7 +11,7 @@ Ten dokument opisuje krótkotrwałe, podpisane adresy URL wykorzystywane do:
 - Pobieranie: `GET /signed/{token}`
 - Zabezpieczenie: HMACSHA256 z sekretem `SignedUrls.SecretKeyBase64`
 
-Więcej o konfiguracji sekcji `SignedUrls` w `README.md`.
+Aktualne ustawienia i zasadę działania podpisów opisuje [konfiguracja lokalna](LOCAL_SETUP.md).
 
 ## Upload (presigned)
 

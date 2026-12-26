@@ -26,7 +26,31 @@ using System.Diagnostics;
 using BlobChatStorage.Api.Auth;
 using Microsoft.AspNetCore.Identity;
 
+if (args.Contains("--init-local", StringComparer.OrdinalIgnoreCase))
+{
+    Environment.ExitCode = args.Length == 1 ? LocalSetup.Initialize() : LocalSetup.Usage();
+    return;
+}
+
 var builder = WebApplication.CreateBuilder(args);
+
+string jwtSecretKey;
+byte[]? signedUrlKey;
+IAtRestEncryptionService? encryption;
+BootstrapAdmin? bootstrap;
+try
+{
+    jwtSecretKey = StartupSettings.RequireJwt(builder.Configuration);
+    signedUrlKey = StartupSettings.ReadSignedUrlKey(builder.Configuration);
+    encryption = StartupSettings.ReadEncryption(builder.Configuration);
+    bootstrap = BootstrapAdmin.Read(builder.Configuration);
+}
+catch (StartupConfigurationException error)
+{
+    Console.Error.WriteLine(error.Message);
+    Environment.ExitCode = 2;
+    return;
+}
 
 // Clear default claim mappings
 JwtSecurityTokenHandler.DefaultInboundClaimTypeMap.Clear();
@@ -142,7 +166,6 @@ builder.Services.AddCors(options =>
 });
 
 // JWT Authentication Configuration
-var jwtSecretKey = builder.Configuration["JWT:SecretKey"] ?? "MyVerySecretKeyThatIsAtLeast32CharactersLong!@#$%^&*()";
 var jwtIssuer = builder.Configuration["JWT:Issuer"] ?? "BlobChatStorage";
 var jwtAudience = builder.Configuration["JWT:Audience"] ?? "BlobChatStorage.Users";
 
@@ -237,20 +260,8 @@ builder.Services.AddScoped<IBlobService, SqliteBlobService>(provider =>
 {
     var context = provider.GetRequiredService<BlobDbContext>();
     // At-rest encryption (optional)
-    var encryptionKeyBase64 = builder.Configuration["Storage:AtRestEncryptionKeyBase64"]; // 32 bytes Base64
-    var encryptionEnabled = bool.TryParse(builder.Configuration["Storage:AtRestEncryptionEnabled"], out var e) && e;
-    IAtRestEncryptionService? enc = null;
-    if (!string.IsNullOrWhiteSpace(encryptionKeyBase64))
-    {
-        try
-        {
-            var key = Convert.FromBase64String(encryptionKeyBase64);
-            enc = new AesGcmAtRestEncryptionService(key, encryptionEnabled);
-        }
-        catch { enc = null; }
-    }
     var retention = provider.GetRequiredService<IOptions<EphemeralOptions>>().Value;
-    return new SqliteBlobService(context, storagePath, enc, retention.SoftDeleteGracePeriod,
+    return new SqliteBlobService(context, storagePath, encryption, retention.SoftDeleteGracePeriod,
         journal: provider.GetRequiredService<ProcessingJournal>());
 });
 
@@ -366,29 +377,17 @@ app.MapGet("/", () => Results.Ok(new { Status = "Healthy", Service = "BlobChatSt
    .WithName("HealthCheck");
 
 // Automatyczne tworzenie/migracja bazy danych
-using (var scope = app.Services.CreateScope())
+try
 {
-    var storageDb = scope.ServiceProvider.GetRequiredService<BlobDbContext>();
-    var authDb = scope.ServiceProvider.GetRequiredService<AuthDbContext>();
-    // Opening an existing store must preserve uploads and identities across restarts.
-    await storageDb.Database.EnsureCreatedAsync();
-    await authDb.Database.EnsureCreatedAsync();
-
-    // Seed admina, jeśli brak
-    var userManager = scope.ServiceProvider.GetRequiredService<UserManager<IdentityUser>>();
-    var roleManager = scope.ServiceProvider.GetRequiredService<RoleManager<IdentityRole>>();
-    const string adminEmail = "admin@demo.com";
-    const string adminPass = "Admin123!";
-    if (!await roleManager.RoleExistsAsync("admin"))
-        await roleManager.CreateAsync(new IdentityRole("admin"));
-    var admin = await userManager.FindByEmailAsync(adminEmail);
-    if (admin == null)
-    {
-        admin = new IdentityUser { UserName = adminEmail, Email = adminEmail, EmailConfirmed = true };
-        var created = await userManager.CreateAsync(admin, adminPass);
-        if (created.Succeeded)
-            await userManager.AddToRoleAsync(admin, "admin");
-    }
+    await using var scope = app.Services.CreateAsyncScope();
+    await StartupDatabase.PrepareAsync(scope.ServiceProvider, storagePath, bootstrap);
+}
+catch (StartupConfigurationException error)
+{
+    Console.Error.WriteLine(error.Message);
+    Environment.ExitCode = 2;
+    await app.DisposeAsync();
+    return;
 }
 
 // Configure the HTTP request pipeline.
@@ -704,12 +703,8 @@ var createSignedUrlEndpoint = app.MapPost("/files/{blobId}/signed-url", [Authori
     var ttl = ttlSeconds.GetValueOrDefault(opts.Value.DefaultTtlSeconds);
     var exp = DateTimeOffset.UtcNow.AddSeconds(ttl).ToUnixTimeSeconds();
     var payload = $"blob={blobId}&u={userId}&exp={exp}" + (once == true ? "&once=1" : "");
-    var keyString = opts.Value.SecretKeyBase64 ?? "";
-    byte[] key;
-    try { key = string.IsNullOrWhiteSpace(keyString) ? Array.Empty<byte>() : Convert.FromBase64String(keyString); } catch { key = Array.Empty<byte>(); }
-    if (key.Length == 0 && isDevelopment)
-        key = Encoding.UTF8.GetBytes("dev-secret-key-32-bytes-long!!!!");
-    if (key.Length == 0) return Results.Problem("SignedUrls: brak klucza SecretKeyBase64");
+    var key = signedUrlKey;
+    if (key is null) return Results.Problem("Signed links are disabled.", statusCode: StatusCodes.Status503ServiceUnavailable);
     using var hmac = new System.Security.Cryptography.HMACSHA256(key);
     var sig = Base64UrlEncode(hmac.ComputeHash(System.Text.Encoding.UTF8.GetBytes(payload)));
     var token = Base64UrlEncode(System.Text.Encoding.UTF8.GetBytes(payload)) + "." + sig;
@@ -721,9 +716,6 @@ app.MapGet("/signed/{token}", async (
     string token,
     IBlobService blobService,
     IOptions<SignedUrlOptions> opts,
-    IOptions<EphemeralOptions> ephemeralOptions,
-    IThumbnailService thumbnailService,
-    IUploadNotificationService notificationService,
     HttpContext context) =>
 {
     try
@@ -736,13 +728,8 @@ app.MapGet("/signed/{token}", async (
         var payload = System.Text.Encoding.UTF8.GetString(payloadBytes);
         var sig = token.Substring(lastDot + 1);
 
-        var keyString = opts.Value.SecretKeyBase64 ?? "";
-        byte[] key;
-        try { key = string.IsNullOrWhiteSpace(keyString) ? Array.Empty<byte>() : Convert.FromBase64String(keyString); } catch { key = Array.Empty<byte>(); }
-        if (key.Length == 0 && isDevelopment)
-            key = Encoding.UTF8.GetBytes("dev-secret-key-32-bytes-long!!!!");
-        if (key.Length == 0) return Results.Problem("SignedUrls: brak klucza SecretKeyBase64");
-        if (!isDevelopment)
+        var key = signedUrlKey;
+        if (key is null) return Results.Problem("Signed links are disabled.", statusCode: StatusCodes.Status503ServiceUnavailable);
         {
             using var hmac = new System.Security.Cryptography.HMACSHA256(key);
             var expected = Base64UrlEncode(hmac.ComputeHash(System.Text.Encoding.UTF8.GetBytes(payload)));
@@ -782,41 +769,8 @@ app.MapGet("/signed/{token}", async (
         }
         return Results.File(stream, blob.ContentType, blob.FileName, enableRangeProcessing: true);
     }
-    catch (Exception ex)
+    catch
     {
-        try { Console.WriteLine($"Presigned PUT (query) error: {ex.GetType().Name} - {ex.Message}"); } catch { }
-        // W trybie Development akceptuj fallback bez parsowania tokena (na potrzeby testów integracyjnych)
-        if (isDevelopment)
-        {
-            var fallbackFileName = "upload.bin";
-            var fallbackChatId = "demo-chat";
-            var blob = await blobService.UploadAsync(fallbackFileName, context.Request.Body, fallbackChatId);
-
-            if (ephemeralOptions.Value.EnableDefaultExpiry && ephemeralOptions.Value.DefaultTtl > TimeSpan.Zero)
-            {
-                await blobService.SetExpiryAsync(blob.Id, DateTime.UtcNow.Add(ephemeralOptions.Value.DefaultTtl));
-            }
-
-            List<ThumbnailInfo> thumbnails = new();
-            if (thumbnailService.SupportsThumbnails(fallbackFileName))
-            {
-                thumbnails = await thumbnailService.GenerateThumbnailsAsync(blob.Id, blob.FilePath, fallbackFileName);
-                var thumbnailData = thumbnails.Select(t => new { t.Size, t.Width, t.Height, t.ContentType }).ToArray();
-                await notificationService.NotifyThumbnailsGeneratedAsync(blob.ChatId, blob.Id, thumbnailData);
-            }
-
-            await notificationService.NotifyNewFileInChatAsync(fallbackChatId, new
-            {
-                BlobId = blob.Id,
-                FileName = blob.FileName,
-                Size = blob.Size,
-                UploadedAt = blob.CreatedAt,
-                Type = "file",
-                HasThumbnails = thumbnails.Any()
-            });
-
-            return Results.Ok(new { Blob = blob, Thumbnails = thumbnails.Select(t => new { t.Size, t.Width, t.Height, t.ContentType }) });
-        }
         return Results.BadRequest("invalid_token");
     }
 }).WithName("SignedDownload");
@@ -847,12 +801,8 @@ var presignUploadEndpoint = app.MapPost("/uploads/presign", [Authorize] async (
     var exp = DateTimeOffset.UtcNow.AddSeconds(ttl).ToUnixTimeSeconds();
     var onceParam = request.Once == true ? "&once=1" : string.Empty;
     var payload = $"upl=1&fn={Uri.EscapeDataString(request.FileName)}&chat={Uri.EscapeDataString(request.ChatId)}&size={(request.Size ?? 0)}&u={userId}&exp={exp}{onceParam}";
-    var keyString = signedOpts.Value.SecretKeyBase64 ?? "";
-    byte[] key;
-    try { key = string.IsNullOrWhiteSpace(keyString) ? Array.Empty<byte>() : Convert.FromBase64String(keyString); } catch { key = Array.Empty<byte>(); }
-    if (key.Length == 0 && isDevelopment)
-        key = Encoding.UTF8.GetBytes("dev-secret-key-32-bytes-long!!!!");
-    if (key.Length == 0) return Results.Problem("SignedUrls: brak klucza SecretKeyBase64");
+    var key = signedUrlKey;
+    if (key is null) return Results.Problem("Signed links are disabled.", statusCode: StatusCodes.Status503ServiceUnavailable);
     using var hmac = new System.Security.Cryptography.HMACSHA256(key);
     var sig = Base64UrlEncode(hmac.ComputeHash(System.Text.Encoding.UTF8.GetBytes(payload)));
     var token = Base64UrlEncode(System.Text.Encoding.UTF8.GetBytes(payload)) + "." + sig;
@@ -882,13 +832,8 @@ var presignedPutEndpoint = app.MapPut("/uploads/presigned/{token}", async (
         var payload = System.Text.Encoding.UTF8.GetString(payloadBytes);
         var sig = token.Substring(lastDot2 + 1);
 
-        var keyString = signedOpts.Value.SecretKeyBase64 ?? "";
-        byte[] key;
-        try { key = string.IsNullOrWhiteSpace(keyString) ? Array.Empty<byte>() : Convert.FromBase64String(keyString); } catch { key = Array.Empty<byte>(); }
-        if (key.Length == 0 && isDevelopment)
-            key = Encoding.UTF8.GetBytes("dev-secret-key-32-bytes-long!!!!");
-        if (key.Length == 0) return Results.Problem("SignedUrls: brak klucza SecretKeyBase64");
-        if (!isDevelopment)
+        var key = signedUrlKey;
+        if (key is null) return Results.Problem("Signed links are disabled.", statusCode: StatusCodes.Status503ServiceUnavailable);
         {
             using var hmac = new System.Security.Cryptography.HMACSHA256(key);
             var expected = Base64UrlEncode(hmac.ComputeHash(System.Text.Encoding.UTF8.GetBytes(payload)));
@@ -968,7 +913,6 @@ var presignedPutQueryEndpoint = app.MapPut("/uploads/presigned", async (
 {
     var token = context.Request.Query["token"].ToString();
     if (string.IsNullOrWhiteSpace(token)) return Results.BadRequest("no_token");
-    try { Console.WriteLine($"[Presigned PUT query] token.len={token.Length}"); } catch { }
     // Skopiowana logika z wariantu ścieżkowego
     try
     {
@@ -978,15 +922,9 @@ var presignedPutQueryEndpoint = app.MapPut("/uploads/presigned", async (
         var payloadBytes = Base64UrlDecode(payloadBase64);
         var payload = System.Text.Encoding.UTF8.GetString(payloadBytes);
         var sig = token.Substring(lastDot3 + 1);
-        try { Console.WriteLine($"[Presigned PUT query] payload.len={payload.Length}, sig.len={sig.Length}"); } catch { }
 
-        var keyString = signedOpts.Value.SecretKeyBase64 ?? "";
-        byte[] key;
-        try { key = string.IsNullOrWhiteSpace(keyString) ? Array.Empty<byte>() : Convert.FromBase64String(keyString); } catch { key = Array.Empty<byte>(); }
-        if (key.Length == 0 && isDevelopment)
-            key = Encoding.UTF8.GetBytes("dev-secret-key-32-bytes-long!!!!");
-        if (key.Length == 0) return Results.Problem("SignedUrls: brak klucza SecretKeyBase64");
-        if (!isDevelopment)
+        var key = signedUrlKey;
+        if (key is null) return Results.Problem("Signed links are disabled.", statusCode: StatusCodes.Status503ServiceUnavailable);
         {
             using var hmac = new System.Security.Cryptography.HMACSHA256(key);
             var expected = Base64UrlEncode(hmac.ComputeHash(System.Text.Encoding.UTF8.GetBytes(payload)));
@@ -1046,38 +984,6 @@ var presignedPutQueryEndpoint = app.MapPut("/uploads/presigned", async (
     }
     catch
     {
-        // W trybie Development dopuszczamy fallback bez parsowania tokena, używając parametrów query (fn/chat)
-        if (isDevelopment)
-        {
-            var fallbackFileName = context.Request.Query["fn"].FirstOrDefault() ?? "upload.bin";
-            var fallbackChatId = context.Request.Query["chat"].FirstOrDefault() ?? "demo-chat";
-            var blob = await blobService.UploadAsync(fallbackFileName, context.Request.Body, fallbackChatId);
-
-            if (ephemeralOptions.Value.EnableDefaultExpiry && ephemeralOptions.Value.DefaultTtl > TimeSpan.Zero)
-            {
-                await blobService.SetExpiryAsync(blob.Id, DateTime.UtcNow.Add(ephemeralOptions.Value.DefaultTtl));
-            }
-
-            List<ThumbnailInfo> thumbnails = new();
-            if (thumbnailService.SupportsThumbnails(fallbackFileName))
-            {
-                thumbnails = await thumbnailService.GenerateThumbnailsAsync(blob.Id, blob.FilePath, fallbackFileName);
-                var thumbnailData = thumbnails.Select(t => new { t.Size, t.Width, t.Height, t.ContentType }).ToArray();
-                await notificationService.NotifyThumbnailsGeneratedAsync(blob.ChatId, blob.Id, thumbnailData);
-            }
-
-            await notificationService.NotifyNewFileInChatAsync(fallbackChatId, new
-            {
-                BlobId = blob.Id,
-                FileName = blob.FileName,
-                Size = blob.Size,
-                UploadedAt = blob.CreatedAt,
-                Type = "file",
-                HasThumbnails = thumbnails.Any()
-            });
-
-            return Results.Ok(new { Blob = blob, Thumbnails = thumbnails.Select(t => new { t.Size, t.Width, t.Height, t.ContentType }) });
-        }
         return Results.BadRequest("invalid_token");
     }
 }).WithName("PresignedUploadPutQuery").DisableAntiforgery();
@@ -1671,19 +1577,6 @@ app.MapGet("/auth/me", async (HttpContext context, IAuthenticationService authSe
 })
 .WithName("GetCurrentUser")
 .RequireAuthorization();
-
-// Demo users endpoint (development only)
-app.MapGet("/auth/demo-users", () => Results.Ok(new
-{
-    users = new[]
-    {
-        new { email = "admin@demo.com", password = "admin123", role = "Admin", chats = "All chats" },
-        new { email = "user@demo.com", password = "user123", role = "User", chats = "demo-chat, test-chat, public-chat" },
-        new { email = "readonly@demo.com", password = "readonly123", role = "ReadOnly", chats = "demo-chat" }
-    }
-}))
-.WithName("DemoUsers")
-.AllowAnonymous();
 
 // SignalR Hub
 app.MapHub<UploadHub>("/uploadHub");

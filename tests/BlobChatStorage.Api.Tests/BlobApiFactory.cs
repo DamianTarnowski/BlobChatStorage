@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Net.Http.Json;
 using BlobChatStorage.Api.Auth;
 using BlobChatStorage.Core.Models;
@@ -12,6 +13,15 @@ namespace BlobChatStorage.Api.Tests;
 /// <summary>One disposable SQLite store per test host. No deployed accounts or services.</summary>
 public sealed class BlobApiFactory : WebApplicationFactory<Program>
 {
+    private static readonly string Jwt = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+    private static readonly string Links = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+    internal static string TestPassword =>
+        Environment.GetEnvironmentVariable("BLOBCHAT_TEST_PASSWORD") is { Length: >= 6 } value &&
+        !string.IsNullOrWhiteSpace(value)
+            ? value
+            : throw new InvalidOperationException("Set BLOBCHAT_TEST_PASSWORD for the isolated Identity tests.");
+
+
     private readonly DirectoryInfo _root;
     private readonly bool _keepStore;
     private readonly bool _pauseWorker;
@@ -26,6 +36,7 @@ public sealed class BlobApiFactory : WebApplicationFactory<Program>
     }
 
     public string StoragePath => _root.FullName;
+    internal string? BootstrapEmail { get; init; }
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
@@ -39,13 +50,19 @@ public sealed class BlobApiFactory : WebApplicationFactory<Program>
                 services.Remove(worker);
             });
         }
+        builder.UseSetting("JWT:SecretKey", Jwt);
+        builder.UseSetting("SignedUrls:SecretKeyBase64", Links);
+        builder.UseSetting("BootstrapAdmin:Email", BootstrapEmail ?? string.Empty);
+        builder.UseSetting("BootstrapAdmin:Password", BootstrapEmail is null ? string.Empty : TestPassword);
+        builder.UseSetting("Storage:AtRestEncryptionEnabled", "false");
+        builder.UseSetting("Storage:AtRestEncryptionKeyBase64", string.Empty);
+        builder.UseSetting("ConnectionStrings:Postgres", string.Empty);
         builder.UseSetting("Storage:RootPath", StoragePath);
         builder.UseSetting("POSTGRES_CONNECTION", string.Empty);
         builder.UseSetting("Redis:ConnectionString", string.Empty);
     }
 
-    // Use real Identity and the same login endpoint as the browser.
-    public async Task<HttpResponseMessage> LoginAsync(HttpClient client, string fixturePassword, bool administrator)
+    public async Task<HttpResponseMessage> LoginAsync(HttpClient client, bool administrator)
     {
         if (!File.Exists(Path.Combine(StoragePath, "blobs.db-auth")))
             throw new InvalidOperationException("The test host must use its own identity database.");
@@ -54,7 +71,7 @@ public sealed class BlobApiFactory : WebApplicationFactory<Program>
         var users = scope.ServiceProvider.GetRequiredService<UserManager<IdentityUser>>();
         var auth = scope.ServiceProvider.GetRequiredService<AuthDbContext>();
         var email = administrator ? "owner@example.test" : "reader@example.test";
-        var password = Environment.GetEnvironmentVariable("BLOBCHAT_TEST_PASSWORD") ?? fixturePassword;
+        var password = TestPassword;
         if (await users.FindByEmailAsync(email) is null)
         {
             var account = new IdentityUser { Email = email, UserName = email, EmailConfirmed = true };

@@ -22,9 +22,6 @@ public class SimpleAuthenticationService : IAuthenticationService
         _users = new ConcurrentDictionary<string, SimpleUser>();
         _usersByEmail = new ConcurrentDictionary<string, SimpleUser>();
         _refreshTokens = new ConcurrentDictionary<string, string>();
-        
-        // Initialize with demo users dla testing
-        InitializeDemoUsers();
     }
 
     public async Task<AuthResult> LoginAsync(LoginRequest request)
@@ -234,52 +231,6 @@ public class SimpleAuthenticationService : IAuthenticationService
     {
         var passwordHash = HashPassword(password);
         return passwordHash == hash;
-    }
-
-    /// <summary>
-    /// Initialize demo users dla testing
-    /// </summary>
-    private void InitializeDemoUsers()
-    {
-        var demoUsers = new[]
-        {
-            new SimpleUser
-            {
-                UserId = "user1",
-                Email = "admin@demo.com",
-                Name = "Admin User",
-                PasswordHash = HashPassword("admin123"),
-                Roles = new List<string> { "admin" },
-                AllowedChats = new List<string>(), // Admin ma dostęp do wszystkich
-                IsActive = true
-            },
-            new SimpleUser
-            {
-                UserId = "user2", 
-                Email = "user@demo.com",
-                Name = "Regular User",
-                PasswordHash = HashPassword("user123"),
-                Roles = new List<string> { "user" },
-                AllowedChats = new List<string> { "demo-chat", "test-chat", "public-chat" },
-                IsActive = true
-            },
-            new SimpleUser
-            {
-                UserId = "user3",
-                Email = "readonly@demo.com", 
-                Name = "ReadOnly User",
-                PasswordHash = HashPassword("readonly123"),
-                Roles = new List<string> { "readonly" },
-                AllowedChats = new List<string> { "demo-chat" },
-                IsActive = true
-            }
-        };
-
-        foreach (var user in demoUsers)
-        {
-            _users[user.UserId] = user;
-            _usersByEmail[user.Email.ToLowerInvariant()] = user;
-        }
     }
 }
 

@@ -4,6 +4,7 @@
 
 ## Od pierwszej części do gotowego załącznika
 
+- [Pierwszy start API](LOCAL_SETUP.md) prowadzi od pustego profilu do działającego serwera bez domyślnych kont.
 - [Jak wznowić transfer](TRANSFERS.md) omawia przykład siedmiu bajtów, odpowiedzi HTTP i zapis postępu w karcie.
 - [Co dzieje się po restarcie](BACKGROUND_QUEUE.md) wyjaśnia, kiedy ponawiane są miniatury i kompresja.
 - [Jak powtórzyć testy](TESTING.md) prowadzi od kompilacji do próby w trzech silnikach przeglądarek.

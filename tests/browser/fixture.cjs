@@ -3,6 +3,7 @@
 // Start both sides of the test locally. No existing API, connection settings,
 // credentials or uploads from the checkout are used by the test client.
 const assert = require('node:assert/strict')
+const { randomBytes } = require('node:crypto')
 const http = require('node:http')
 const { once } = require('node:events')
 const { spawn } = require('node:child_process')
@@ -63,11 +64,16 @@ async function fixture(run) {
         try { await closed } finally { clearTimeout(timeout); child = null }
     }
 
+    // Survive a process restart during one test, then discard both settings.
+    const jwt = randomBytes(32).toString('base64')
+    const links = randomBytes(32).toString('base64')
+
     async function startApi() {
         const env = {
             HOME: root, USERPROFILE: root, TMPDIR: root, TMP: root, TEMP: root, PATH: process.env.PATH,
             DOTNET_ENVIRONMENT: 'Development', ASPNETCORE_ENVIRONMENT: 'Development',
             DOTNET_NOLOGO: '1', DOTNET_CLI_TELEMETRY_OPTOUT: '1',
+            JWT__SecretKey: jwt, SignedUrls__SecretKeyBase64: links,
             POSTGRES_CONNECTION: '', Storage__RootPath: storage, Cors__AllowedOrigins__0: web,
             OTEL_SDK_DISABLED: 'true', Logging__LogLevel__Default: 'Warning',
             'Logging__LogLevel__Microsoft.Hosting.Lifetime': 'Information'

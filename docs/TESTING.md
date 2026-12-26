@@ -6,6 +6,22 @@ Poniższe polecenia wykonuj w głównym katalogu projektu. Wymagają SDK .NET 11
 
 ## Rdzeń i API
 
+Testy logowania tworzą konta w tymczasowej bazie. Przed wywołaniem poleceń ustaw w bieżącym terminalu `BLOBCHAT_TEST_PASSWORD` na osobne hasło testowe o długości przynajmniej sześciu znaków. W PowerShell 7 użyj poniższego polecenia.
+
+```powershell
+$env:BLOBCHAT_TEST_PASSWORD = Read-Host "Hasło do testów Identity" -MaskInput
+```
+
+W Bash możesz wczytać wartość bez jej wyświetlania.
+
+```bash
+read -r -s -p "Hasło do testów Identity " BLOBCHAT_TEST_PASSWORD
+printf '\n'
+export BLOBCHAT_TEST_PASSWORD
+```
+
+Teraz uruchom oba zestawy testów.
+
 ```sh
 dotnet restore BlobChatStorage.slnf --locked-mode
 dotnet build BlobChatStorage.slnf -c Release --no-restore -warnaserror
@@ -23,7 +39,9 @@ $env:BLOBCHAT_TEST_FFMPEG = '1'
 export BLOBCHAT_TEST_FFMPEG=1
 ```
 
-[Testy rdzenia](../tests/BlobChatStorage.Core.Tests/Services) obejmują rzeczywiste pliki, osobne połączenia SQLite i nieudane zapisy metadanych. [Fabryka API](../tests/BlobChatStorage.Api.Tests/BlobApiFactory.cs) tworzy dla testów oddzielny katalog i konta testowe Identity. Nie podawaj danych istniejącego konta. Własne hasło wyłącznie dla tej serii testów można przekazać w zmiennej `BLOBCHAT_TEST_PASSWORD`.
+Po teście usuń zmienną za pomocą `Remove-Item Env:BLOBCHAT_TEST_PASSWORD` w PowerShell albo `unset BLOBCHAT_TEST_PASSWORD` w Bash.
+
+[Testy rdzenia](../tests/BlobChatStorage.Core.Tests/Services) obejmują rzeczywiste pliki, osobne połączenia SQLite i nieudane zapisy metadanych. [Fabryka API](../tests/BlobChatStorage.Api.Tests/BlobApiFactory.cs) tworzy oddzielny katalog i własne ustawienia podpisu na czas procesu. [Testy uruchomienia](../tests/BlobChatStorage.Api.Tests/StartupTests.cs) obejmują pusty profil, niepełną konfigurację, ponowne otwarcie bazy i zachowanie roli istniejącego użytkownika. Nie trzeba uruchamiać `--init-local` przed testami. [Instrukcja uruchomienia serwera](LOCAL_SETUP.md) opisuje ten krok dla pracy ręcznej.
 
 | Czego szukasz | Otwórz |
 | --- | --- |
