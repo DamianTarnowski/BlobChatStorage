@@ -4,6 +4,8 @@
 
 A chat attachment service that can finish an upload after a page refresh or an API restart. The browser checks which parts arrived, sends the gaps and lets you download the assembled file. The sample uses a synthetic mountain log and a local SQLite store.
 
+**[Try the seven-byte upload](https://app.aidamian.uk/portfolio/#en/transfer)**. The last part arrived first. Confirm `abc`, then confirm `g` again. Which bytes are still missing? This calculation runs without sending a file.
+
 ![The sample paused after one of eight parts. The server has confirmed 32 KiB of 246.1 KiB.](docs/images/transfer.png)
 
 The UI, console messages and detailed guides are in Polish. This page walks through the demo in English.

@@ -4,6 +4,8 @@
 
 Serwer załączników do czatu. Gdy odświeżysz kartę albo uruchomisz API ponownie, przeglądarka sprawdzi, które części pliku dotarły. Wyśle brakujące fragmenty i pozwoli pobrać gotowy plik. Do pierwszej próby wystarczą lokalna baza SQLite i przykładowy zapis wędrówki.
 
+**[Sprawdź licznik siedmiu bajtów](https://app.aidamian.uk/portfolio/#pl/transfer)**. Ostatnia część pliku już dotarła. Potwierdź `abc`, a potem ponownie `g`. Sprawdź, czego jeszcze brakuje. Przykład działa bez wysyłania pliku.
+
 ![Wstrzymana wysyłka szlak.csv. Serwer potwierdził 32 KiB z 246,1 KiB, czyli 13 procent.](docs/images/transfer.png)
 
 ## Ostatnia część może dotrzeć pierwsza
