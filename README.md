@@ -18,6 +18,10 @@ Split seven bytes into parts of three, three and one. If the last part arrives f
 
 The first command prints `Odebrano 1 z 7 B (14,3%).` That is **1 of 7 bytes (14.3%)**. The second acknowledges part 2 twice, but still counts just **4 of 7 bytes**. Only part 1 is missing. This console example uses no network services. Its inputs are file size, part size and zero-based part numbers.
 
+**Try the Android calculator.** Start with 7 bytes in parts of 3. Tap **Odbierz ostatnią** and then **Część 1**. The filled widths follow the number of bytes each part contributes. The buttons use 1, 2 and 3. The console uses 0, 1 and 2.
+
+[Android screenshots and build steps](docs/ANDROID.md) · [Shared progress display](src/BlobChatStorage.UI/TransferMeter.razor)
+
 ## Run the browser demo
 
 Use a fresh checkout, the .NET 11 SDK and a local development environment without database overrides. From the repository root, restore and build the portable solution once.

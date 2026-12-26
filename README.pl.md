@@ -16,6 +16,10 @@ Plik ma siedem bajtów. Dzielimy go na części o długości trzech, trzech i je
 
 Pierwsze polecenie zwróci **1 z 7 bajtów (14,3%)**. W drugim potwierdzenie części 2 pojawia się dwukrotnie. Wynik to nadal **4 z 7 bajtów**. Brakuje części 1. Kalkulator działa lokalnie. Podaj kolejno rozmiar pliku, rozmiar części i numery odebranych części, licząc od zera.
 
+**Sprawdź na Androidzie.** W przykładzie 7 bajtów podzielonych po 3 wybierz **Odbierz ostatnią**, a potem **Część 1**. Zaznaczone pola na pasku odpowiadają długościom odebranych części. Przyciski są numerowane od 1, a argumenty w konsoli od 0.
+
+[Próba na Androidzie i kompilacja](docs/ANDROID.md#po-polsku) · [Wspólny pasek postępu](src/BlobChatStorage.UI/TransferMeter.razor)
+
 ## Uruchom w przeglądarce
 
 Użyj świeżej kopii repozytorium i SDK .NET 11. Wybierz lokalne środowisko bez nadpisanych ustawień bazy. W głównym katalogu projektu przywróć pakiety i zbuduj rozwiązanie.

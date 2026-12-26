@@ -1,7 +1,7 @@
 .planner {
     color: #281d47;
     max-width: 46rem;
-    margin: clamp(1.2rem, 5vw, 3.25rem) auto 2rem;
+    margin: clamp(1rem, 4vw, 3.25rem) auto 2rem;
     background: white;
     padding: clamp(1.05rem, 4vw, 2.45rem);
     border-radius: 1.4rem;
@@ -15,6 +15,9 @@ p { color: #544c6c; line-height: 1.5 }
 .fields label { flex: 1 1 13rem; min-width: 0; font-weight: 640; font-size: .94rem }
 .fields input {
     width: 100%;
+    background: white;
+    color: #281d47;
+    font-size: 1rem;
     border: 1px solid #83789c;
     padding: .67rem;
     font-variant-numeric: tabular-nums;
@@ -22,11 +25,11 @@ p { color: #544c6c; line-height: 1.5 }
     display: block;
     margin-top: .35rem;
 }
-.chooser { margin: 1rem 0 1.7rem }
+.chooser { margin: .85rem 0 1.4rem }
 .view { border-top: 1px solid #e3deef; padding-top: 1.6rem }
 .summary { margin-top: 1.25rem }
 button, .disk {
-    min-height: 2.7rem;
+    min-height: 2.8rem;
     color: #502ba5;
     background: #f3efff;
     border: 1px solid transparent;
@@ -42,7 +45,7 @@ button:disabled { opacity: .6 }
 .link { background: white; text-decoration: underline; text-underline-offset: .2em }
 .disk { position: relative; cursor: pointer }
 .disk ::deep input { width: 100%; height: 100%; position: absolute; inset: 0; opacity: 0; cursor: pointer }
-.parts button { flex: 1 1 6rem; background: white; border-color: #bfb1e9 }
+.parts button { flex: 1 1 6rem; background: white; border-color: #9281c3 }
 .parts strong { display: block; font-size: 1.2rem }
 .parts button[aria-pressed=true] { color: #fff; background: #5836bc; box-shadow: inset 0 -4px 0 #361888 }
 .controls { margin-top: 1rem }
@@ -50,4 +53,44 @@ button:disabled { opacity: .6 }
 @media (max-width: 420px) {
     .parts, .chooser, .controls { gap: .5rem }
     button, .disk { flex-grow: 1; padding-inline: .5rem }
+}
+
+@media (max-width: 500px) {
+    .planner { margin: .7rem auto; padding: 1rem; border-radius: 1rem }
+    h1 { font-size: 1.74rem; margin-block: .2rem .55rem }
+    p { margin: 0 0 .85rem }
+    .kicker { margin-bottom: .35rem }
+    .fields { row-gap: .6rem }
+    .fields input { min-height: 2.8rem; padding: .5rem .65rem }
+    .chooser { margin-block: .75rem 1rem }
+    .view { padding-top: 1rem }
+    .summary { margin-top: .75rem }
+    .parts button { flex-basis: 5.2rem }
+}
+@media (prefers-color-scheme: dark) {
+    .planner {
+        color-scheme: dark;
+        color: #faf8ff;
+        background: #2b2342;
+        border-color: #49405f;
+        --meter-heading: #faf8ff;
+        --meter-percent: #d3c3ff;
+        --meter-muted: #e2dbee;
+        --track-empty: #55496d;
+        --track-full: #c6b1ff;
+        --track-done: #67d9b6;
+        --track-divider: #2b2342;
+    }
+    .planner h1 { color: #faf8ff }
+    .kicker { color: #d3c3ff }
+    p { color: #e2dbee }
+    .fields input { background: #211a35; color: #faf8ff; border-color: #ad9fcb }
+    .view { border-color: #594f6d }
+    button, .disk { background: #46386a; color: #f0ebff }
+    .link { background: transparent; color: #e4d8ff }
+    .parts button { background: #302947; border-color: #9c8cbd }
+    .parts button[aria-pressed=true] { color: #211a35; background: #d3c3ff; box-shadow: inset 0 -4px 0 #af90ed }
+    button:hover:not(:disabled), .disk:hover { border-color: #decfff }
+    button:focus-visible, .disk:focus-within, input:focus-visible { outline-color: #ffd2ad }
+    .invalid { color: #ffbccc }
 }

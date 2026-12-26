@@ -8,14 +8,14 @@
     </div>
     <div class="meter-track" role="progressbar" aria-label="@Title" aria-valuemin="0" aria-valuemax="100"
          aria-valuenow="@Progress.Percent.ToString("0.#", CultureInfo.InvariantCulture)"
-         aria-valuetext="@($"{Percent}%, {Progress.UploadedBytes} z {Progress.TotalBytes} B")">
+         aria-valuetext="@($"{SpokenPercent}, {Progress.UploadedBytes} z {Progress.TotalBytes} B")">
         @foreach (var cell in Cells())
         {
-            <span class="@cell.Tone" aria-hidden="true"><i style="@($"width:{cell.Fill}%")"></i></span>
+            <span class="@cell.Tone" aria-hidden="true" style="@cell.Width"><i style="@cell.Fill"></i></span>
         }
     </div>
     <div class="meter-legend">
-        <span>@Size(Progress.UploadedBytes) z @Size(Progress.TotalBytes)</span>
+        <span>@ByteSummary</span>
         <span>Części @Progress.UploadedChunks.Length / @Plan.Count</span>
     </div>
 </div>
@@ -26,16 +26,48 @@
     [Parameter] public int? Sending { get; set; }
     [Parameter] public string Title { get; set; } = "Postęp wysyłki";
 
-    private string Percent => Progress.Percent.ToString("0.#", CultureInfo.InvariantCulture).Replace('.', ',');
+    private bool Tiny => Progress.UploadedBytes > 0 && Progress.Percent == 0;
+    private bool AlmostDone => !Progress.Complete &&
+        Progress.UploadedBytes * 1000m > Progress.TotalBytes * 999m;
+    private string Percent => Tiny ? "<0,1" : AlmostDone ? ">99,9"
+        : Progress.Percent.ToString("0.#", CultureInfo.InvariantCulture).Replace('.', ',');
+    private string SpokenPercent => Tiny ? "poniżej 0,1%" : AlmostDone ? "ponad 99,9%" : $"{Percent}%";
+
+    private string ByteSummary
+    {
+        get
+        {
+            var received = Size(Progress.UploadedBytes);
+            var total = Size(Progress.TotalBytes);
+            if (Tiny || AlmostDone || !Progress.Complete && received == total)
+                return $"{Exact(Progress.UploadedBytes)} z {Exact(Progress.TotalBytes)} B";
+            return $"{received} z {total}";
+        }
+    }
+
+    private static string Exact(long value) =>
+        value.ToString("N0", CultureInfo.InvariantCulture).Replace(',', '\u00A0');
 
     public static string Size(long bytes)
     {
         if (bytes < 1024) return $"{bytes} B";
-        var (unit, divisor) = bytes < 1024 * 1024 ? ("KiB", 1024d) : ("MiB", 1024d * 1024);
-        return (bytes / divisor).ToString("0.#", CultureInfo.InvariantCulture).Replace('.', ',') + " " + unit;
+        ReadOnlySpan<string> units = ["KiB", "MiB", "GiB", "TiB", "PiB", "EiB"];
+        decimal size = bytes / 1024m;
+        var index = 0;
+        while (Math.Round(size, 1) >= 1024 && index < units.Length - 1)
+        {
+            index++;
+            size /= 1024;
+        }
+        return size.ToString("0.#", CultureInfo.InvariantCulture).Replace('.', ',') + " " + units[index];
     }
 
-    private IEnumerable<(string Tone, int Fill)> Cells()
+    // The full track represents bytes, including the last, often shorter part.
+    // Grouping bounds the number of elements while preserving total filled width.
+    private static string Width(long bytes, long total) =>
+        FormattableString.Invariant($"width:{100m * bytes / total:0.##########################}%");
+
+    private IEnumerable<(string Tone, string Width, string Fill)> Cells()
     {
         var received = Progress.UploadedChunks.ToHashSet();
         int cells = Math.Min(Plan.Count, 16);
@@ -51,7 +83,11 @@
                 if (received.Contains(part)) confirmed += length;
             }
             var tone = Sending >= from && Sending < to ? "in-flight" : Progress.Complete ? "finished" : "";
-            yield return (tone, (int)Math.Round(100d * confirmed / total));
+            // The marker follows its own cell, including a partial group.
+            // Keep the fill proportional even when it is narrower than a pixel.
+            if (confirmed > 0) tone += " has-bytes";
+            if (confirmed < total) tone += " pending";
+            yield return (tone, Width(total, Plan.TotalBytes), Width(confirmed, total));
         }
     }
 }

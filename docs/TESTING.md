@@ -73,9 +73,12 @@ W katalogu `tests/browser` samo `npm test` uruchamia Chromium. [Kod uruchomienio
 4. Wstrzymanie działa także podczas zawieszonego żądania. Anulowana sesja nie wraca po ponownym odświeżeniu.
 5. Utrata odpowiedzi po zapisaniu pliku pozwala odzyskać wynik przez odczyt stanu bez ponownego scalenia.
 6. Kontrole axe dla wybranych reguł WCAG A i AA oraz pomiary szerokości obejmują widoki od 320 do 1440 px. Te kontrole nie zastępują ręcznego testu z czytnikiem ekranu.
+7. Test paska mierzy szerokość każdego segmentu, sumę wypełnienia i znacznik ostatnich dwóch bajtów. Sprawdza też ponowny wybór pliku, powrót fokusu i granicę 16 384 części. W Chromium kontroluje dodatkowo wysyłkę w trybie wymuszonych kolorów.
 
 ## Pozostałe aplikacje
 
 Kalkulator w [katalogu głównym](../BlobChatStorage.ConsoleTest/Program.cs) ma własny projekt bez pakietów aplikacji. Polecenie `dotnet run --project BlobChatStorage.ConsoleTest -- --help` pokazuje składnię. Proces zwraca kod 2 dla błędnego rozmiaru lub numeru części.
 
 [Aplikacja MAUI](../src/BlobChatStorage.MauiApp) korzysta z tego samego [kalkulatora Razor](../src/BlobChatStorage.UI/TransferPlanner.razor), który widzisz w przeglądarce na stronie `/plan`. Jej kompilacja wymaga odpowiednich narzędzi platformowych. Testy przeglądarkowe nie sprawdzają zachowania urządzenia mobilnego.
+
+[Osobna próba w trybie samolotowym na emulatorze Androida](ANDROID.md#po-polsku)

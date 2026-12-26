@@ -15,6 +15,10 @@ Weź ciąg `abcdefg`. Część 0 zawiera `abc`, część 1 zawiera `def`, a czę
 
 Pasek dzieli plik na pola. Liczbę procentową wylicza [TransferPlan](../src/BlobChatStorage.Core/Models/TransferPlan.cs) z sumy bajtów potwierdzonych części. Pełne 100% oznacza, że można scalić plik. Dopiero odpowiedź z identyfikatorem gotowego pliku potwierdza zakończenie.
 
+Na pasku szerokość części zależy od liczby bajtów. Dla dłuższego pliku widok łączy części w maksymalnie 16 grup, a każdą grupę wypełnia proporcjonalnie do jej odebranych bajtów. Wąski znacznik pozwala zauważyć także końcówkę mniejszą niż piksel.
+
+[Próba na Androidzie](ANDROID.md#po-polsku) · [1 z 7 bajtów](images/android-last.png) · [4 z 7 bajtów](images/android-order.png)
+
 ## Rozmowa z API
 
 Zacznij od lokalnego środowiska opisanego w [README](../README.pl.md). Profil `demo` uruchamia API na `http://localhost:5139`, a klienta na `http://localhost:51739`. Podane ścieżki są względne wobec API. Wszystkie operacje w tabeli dotyczą tej samej sesji.

@@ -24,7 +24,7 @@
         <Nullable>enable</Nullable>
 
         <!-- Display name -->
-        <ApplicationTitle>BlobChatStorage.MauiApp</ApplicationTitle>
+        <ApplicationTitle>Blob Chat Storage</ApplicationTitle>
 
         <!-- App Identifier -->
         <ApplicationId>com.companyname.blobchatstorage.mauiapp</ApplicationId>
@@ -46,10 +46,11 @@
 
     <ItemGroup>
         <!-- App Icon -->
-        <MauiIcon Include="Resources\AppIcon\appicon.svg" ForegroundFile="Resources\AppIcon\appiconfg.svg" Color="#512BD4" />
+        <MauiIcon Include="Resources\AppIcon\appicon.svg" ForegroundFile="..\BlobChatStorage.UI\wwwroot\parcel.svg"
+                  ForegroundScale="0.76" Color="#5737B8" />
 
         <!-- Splash Screen -->
-        <MauiSplashScreen Include="Resources\Splash\splash.svg" Color="#512BD4" BaseSize="128,128" />
+        <MauiSplashScreen Include="..\BlobChatStorage.UI\wwwroot\parcel.svg" Color="#5737B8" BaseSize="128,128" />
 
         <!-- Images -->
         <MauiImage Include="Resources\Images\*" />

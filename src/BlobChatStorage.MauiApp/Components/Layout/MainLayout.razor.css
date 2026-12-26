@@ -2,10 +2,16 @@ header {
     display: flex;
     align-items: center;
     gap: .75rem;
-    padding: 1rem;
+    padding: .8rem 1rem;
+    background: white;
     font-size: 1.1rem;
     font-weight: 725;
     color: #281d47;
     border-bottom: 1px solid #e3deef;
 }
-main { min-height: 100vh; padding: 1px clamp(.7rem, 3vw, 2.5rem) 2rem; background: #f8f6ff }
+main { flex: 1; padding: 1px clamp(.7rem, 3vw, 2.5rem) 1rem; background: #f8f6ff }
+
+@media (prefers-color-scheme: dark) {
+    header { color: #faf8ff; background: #28213d; border-bottom-color: #49405f }
+    main { background: #201932 }
+}

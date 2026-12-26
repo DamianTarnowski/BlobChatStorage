@@ -1,6 +1,4 @@
-.meter {
-    font-variant-numeric: tabular-nums;
-}
+.meter { font-variant-numeric: tabular-nums }
 .meter-head, .meter-legend {
     display: flex;
     gap: .4rem 1rem;
@@ -9,7 +7,7 @@
     flex-wrap: wrap;
 }
 .meter-head h2 {
-    color: #281d47;
+    color: var(--meter-heading, #281d47);
     font: inherit;
     font-size: 1.125rem;
     font-weight: 680;
@@ -20,35 +18,56 @@
     letter-spacing: -.05em;
     font-weight: 750;
     line-height: 1.15;
-    color: #5132ad;
+    color: var(--meter-percent, #5132ad);
 }
 .meter-track {
     display: flex;
-    gap: clamp(.2rem, .5vw, .4rem);
-    margin-block: 1.12rem .75rem;
-}
-.meter-track span {
-    background: #e7e4f2;
-    border-radius: .24rem;
-    height: .9rem;
-    flex: 1;
+    margin-block: 1.1rem .75rem;
+    border-radius: .36rem;
+    height: .95rem;
     overflow: hidden;
+    background: var(--track-empty, #e7e4f2);
+}
+.meter-track span { position: relative; flex: 0 0 auto; }
+.meter-track span + span::before {
+    content: "";
+    position: absolute;
+    inset: auto auto 0 0;
+    height: 28%;
+    width: 1px;
+    background: var(--track-divider, #fff);
 }
 .meter-track i {
-    background: #643fca;
+    background: var(--track-full, #643fca);
     display: block;
     height: 100%;
 }
-.meter-track .finished i { background: #147361 }
+.meter-track .has-bytes i { position: relative }
+.meter-track .has-bytes i::after, .meter-track .pending::after {
+    content: "";
+    position: absolute;
+    top: 0;
+    height: 72%;
+    width: 3px;
+    background: inherit;
+}
+.meter-track .has-bytes i::after { left: 0 }
+.meter-track .pending::after, .meter-track .has-bytes:last-child:not(.pending) i::after { left: auto; right: 0 }
+.meter-track .pending:not(.in-flight)::after { background: var(--track-empty, #e7e4f2) }
+.meter-track .finished i { background: var(--track-done, #147361) }
 .meter-track .in-flight {
     background: repeating-linear-gradient(130deg, #f8b263 0 6px, #ffdb9d 6px 12px);
 }
 .meter-legend {
     font-size: .89rem;
-    color: #544c6c;
+    color: var(--meter-muted, #544c6c);
     font-weight: 540;
+    overflow-wrap: anywhere;
 }
 @media (forced-colors: active) {
-    .meter-track span { border: 1px solid CanvasText }
-    .meter-track i { background: Highlight; forced-color-adjust: none }
+    .meter-track { outline: 1px solid CanvasText }
+    .meter-track i, .meter-track .has-bytes i::after { background: Highlight; forced-color-adjust: none }
+    .meter-track .pending:not(.in-flight)::after { background: Canvas; forced-color-adjust: none }
+    .meter-track .in-flight { outline: 2px dashed CanvasText; outline-offset: -2px }
+    .meter-track .in-flight::after { background: CanvasText; forced-color-adjust: none }
 }

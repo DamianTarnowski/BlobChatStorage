@@ -1,6 +1,8 @@
 @using System.Globalization
 @using BlobChatStorage.Core.Models
 @using Microsoft.AspNetCore.Components.Forms
+@using Microsoft.AspNetCore.Components.Web
+@using Microsoft.JSInterop
 
 <section class="planner">
     <p class="kicker">Kalkulator offline</p>
@@ -17,7 +19,7 @@
     </div>
     <div class="chooser">
         <label class="disk">Użyj rozmiaru z dysku
-            <InputFile @key="fileRevision" aria-label="Użyj rozmiaru z dysku" OnChange="MeasureFile" />
+            <InputFile @key="fileRevision" @ref="fileInput" aria-label="Użyj rozmiaru z dysku" OnChange="MeasureFile" />
         </label>
         <button type="button" class="link" @onclick="Example">Przywróć przykład</button>
     </div>
@@ -36,7 +38,7 @@
                         var index = i;
                         <button type="button" aria-pressed="@(receipts.Contains(index) ? "true" : "false")"
                                 @onclick="() => Toggle(index)">
-                            Część @(index + 1) <strong>@plan.SizeOf(index) B</strong>
+                            Część @(index + 1) <strong>@ChunkLabel(plan.SizeOf(index))</strong>
                         </button>
                     }
                 </div>
@@ -61,6 +63,32 @@
 
 @code {
     private int fileRevision;
+    private InputFile? fileInput;
+    private bool restoreFileFocus;
+
+    // Resetting the input permits choosing the same file a second time.
+    // Move the keyboard focus to the new input after it has a DOM element.
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!restoreFileFocus || fileInput?.Element is not { } element) return;
+        restoreFileFocus = false;
+        try { await element.FocusAsync(preventScroll: true); }
+        catch (JSDisconnectedException) { }
+        catch (OperationCanceledException) { }
+        catch (ObjectDisposedException) { }
+    }
+
+    private static string ChunkLabel(long bytes)
+    {
+        if (bytes >= 1024 && bytes % 1024 == 0)
+        {
+            long unit = 1024;
+            while (unit <= long.MaxValue / 1024 && bytes % (unit * 1024) == 0)
+                unit *= 1024;
+            if (bytes / unit < 1024) return TransferMeter.Size(bytes);
+        }
+        return $"{bytes}\u00a0B";
+    }
     private string total = "7";
     private string part = "3";
     private readonly HashSet<int> receipts = [];
@@ -73,6 +101,7 @@
 
     private void MeasureFile(InputFileChangeEventArgs selection)
     {
+        restoreFileFocus = true;
         fileRevision++;
         if (selection.FileCount != 1) return;
         var example = total == "7" && part == "3";

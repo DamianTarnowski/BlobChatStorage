@@ -28,6 +28,57 @@ async function check(browser, { web, api, restart }) {
         return route.abort()
     })
 
+    async function checkMeter(bytes, total, expected, groupsReceived = expected) {
+        const bar = page.getByRole('progressbar')
+        await bar.waitFor()
+        const actual = await bar.evaluate(track => {
+            const width = node => node.getBoundingClientRect().width
+            // Some CSSOM serializers round a positive subpixel width to 0%.
+            // Check the original percentage separately from rendered geometry.
+            const rawPercent = node => Number(node.getAttribute('style').match(/width:\s*([0-9.]+)%/)[1])
+            return {
+                width: width(track),
+                groups: [...track.children].map(width),
+                percents: [...track.children].map(rawPercent),
+                filled: [...track.querySelectorAll('i')].map(rawPercent),
+                markers: [...track.children].map(node => {
+                    const mark = getComputedStyle(node.querySelector('i'), '::after')
+                    const gap = getComputedStyle(node, '::after')
+                    return { mark: mark.width, left: mark.left, right: mark.right, gap: gap.width }
+                }),
+                fill: [...track.querySelectorAll('i')].reduce((sum, item) => sum + width(item), 0)
+            }
+        })
+        assert.ok(actual.width > 0)
+        assert.equal(actual.groups.length, expected.length)
+        // Allow subpixel rounding of each group's layout in the browser.
+        assert.ok(Math.abs(actual.fill - actual.width * Number(bytes) / Number(total)) <= 1, JSON.stringify(actual))
+        for (const [i, size] of expected.entries()) {
+            assert.ok(Math.abs(actual.groups[i] - actual.width * Number(size) / Number(total)) <= 1, JSON.stringify(actual))
+            // Subpixel parts still need a positive share in the style.
+            const expectedPercent = 100 * Number(size) / Number(total)
+            assert.ok(actual.percents[i] > 0 && Math.abs(actual.percents[i] - expectedPercent) < expectedPercent / 10000)
+            const relativeFill = 100 * Number(groupsReceived[i]) / Number(size)
+            if (groupsReceived[i] > 0) {
+                assert.equal(actual.markers[i].mark, '3px')
+                assert.ok(actual.filled[i] > 0)
+                if (i === expected.length - 1 && groupsReceived[i] === size) assert.equal(actual.markers[i].right, '0px')
+                else assert.equal(actual.markers[i].left, '0px')
+            }
+            else assert.notEqual(actual.markers[i].mark, '3px')
+            if (groupsReceived[i] < size) assert.equal(actual.markers[i].gap, '3px')
+            else assert.notEqual(actual.markers[i].gap, '3px')
+            assert.ok(Math.abs(actual.filled[i] - relativeFill) < 0.001)
+        }
+        const label = await bar.getAttribute('aria-valuetext')
+        assert.ok(label.endsWith(bytes + ' z ' + total + ' B'), label)
+        if (total === 8388610 && bytes !== total) {
+            assert.equal(groupsReceived.at(-1) === 2 ? actual.markers.at(-1).mark : actual.markers.at(-1).gap, '3px')
+            const text = new Map([[2, 'poniżej 0,1%'], [4194306, '50%'], [8388608, 'ponad 99,9%']])
+            assert.equal(label.split(', ')[0], text.get(bytes), label)
+        }
+    }
+
     async function inspect(width) {
         await page.setViewportSize({ width, height: 900 })
         await page.evaluate(() => document.fonts.ready)
@@ -119,8 +170,27 @@ async function check(browser, { web, api, restart }) {
                 held.promise.then(() => true), delay(10000, false, { ref: false })
             ]), true)
             await ready('Wstrzymaj')
+            const sending = page.locator('.meter-track > .in-flight')
+            await sending.waitFor()
+            assert.equal(await sending.count(), 1)
+            assert.equal(await sending.evaluate(node => node === node.parentElement.children[1]), true)
+            await progress(13)
+            if (browser.browserType().name() === 'chromium') {
+                await page.emulateMedia({ forcedColors: 'active' })
+                const colors = await sending.evaluate(node => ({
+                    active: matchMedia('(forced-colors: active)').matches,
+                    line: getComputedStyle(node).outlineStyle,
+                    receipt: getComputedStyle(node.previousElementSibling.querySelector('i')).backgroundColor,
+                    pending: getComputedStyle(node, '::after').backgroundColor
+                }))
+                assert.equal(colors.active, true)
+                assert.equal(colors.line, 'dashed')
+                assert.notEqual(colors.pending, colors.receipt)
+                await page.emulateMedia({ forcedColors: 'none' })
+            }
             await click('Wstrzymaj')
             await button('Wznów wysyłkę').waitFor({ timeout: 5000 })
+            assert.equal(await sending.count(), 0)
         } finally {
             release.resolve()
             await page.unroute('**/chunk/1', slow)
@@ -175,10 +245,102 @@ async function check(browser, { web, api, restart }) {
         await page.getByRole('link', { name: 'Podział pliku' }).click()
         await click('Odbierz ostatnią')
         await progress(14.3)
+        await checkMeter(1, 7, [3, 3, 1], [0, 0, 1])
+        await inspect(320)
+        await checkMeter(1, 7, [3, 3, 1], [0, 0, 1])
+        const choices = page.locator('.parts button')
+        await choices.first().click()
+        await progress(57.1)
+        await checkMeter(4, 7, [3, 3, 1], [3, 0, 1])
+        await page.emulateMedia({ colorScheme: 'dark' })
+        await inspect(390)
+        await checkMeter(4, 7, [3, 3, 1], [3, 0, 1])
+        await click('Odbierz resztę')
+        await progress(100)
+        await checkMeter(7, 7, [3, 3, 1])
+        await page.emulateMedia({ colorScheme: 'light' })
+
+        // The last group holds two full parts and one short part.
+        const total = page.getByLabel('Rozmiar pliku w B')
+        await total.fill('97')
+        await progress(0)
+        await click('Odbierz ostatnią')
+        await progress(1)
+        const grouped = [...Array(15).fill(6), 7]
+        await checkMeter(1, 97, grouped, [...Array(15).fill(0), 1])
+        await click('Odbierz resztę')
+        await progress(100)
+        await checkMeter(97, 97, grouped)
+
+        // Two bytes can be enough to distinguish a complete file from
+        // the rounded size of a partial one. Selecting it must not upload it.
+        await click('Przywróć przykład')
+        const beforeChoosing = calls.length
+        await page.getByLabel('Użyj rozmiaru z dysku').setInputFiles({
+            name: 'local.bin', mimeType: 'application/octet-stream', buffer: Buffer.alloc(8388610)
+        })
+        await page.getByText('Ostatnia część ma 2 B.', { exact: false }).waitFor()
+        await page.locator('.disk input:focus').waitFor({ state: 'attached' })
+        await click('Odbierz ostatnią')
+        await page.getByText('<0,1%', { exact: true }).waitFor()
+        await checkMeter(2, 8388610, [4194304, 4194304, 2], [0, 0, 2])
+        await choices.first().click()
+        await progress(50)
+        await checkMeter(4194306, 8388610, [4194304, 4194304, 2], [4194304, 0, 2])
+        await page.getByLabel('Użyj rozmiaru z dysku').setInputFiles({
+            name: 'local.bin', mimeType: 'application/octet-stream', buffer: Buffer.alloc(8388610)
+        })
+        await progress(0)
+        await page.locator('.disk input:focus').waitFor({ state: 'attached' })
+        await choices.first().click()
+        await progress(50)
+        await choices.nth(1).click()
+        await progress(99.9)
+        await page.getByText('>99,9%', { exact: true }).waitFor()
+        await checkMeter(8388608, 8388610, [4194304, 4194304, 2], [4194304, 4194304, 0])
+        assert.match((await page.locator('.meter-legend').innerText()).replace(/\s/g, ''), /8388608z8388610B/)
+        await inspect(320)
+        assert.equal(calls.length, beforeChoosing)
+        await click('Odbierz resztę')
+        await progress(100)
+        await checkMeter(8388610, 8388610, [4194304, 4194304, 2])
+
+        const part = page.getByLabel('Rozmiar części w B')
+        await total.fill('1048576')
+        await part.fill('1048575')
+        await choices.first().click()
+        await progress(99.9)
+        assert.match((await page.locator('.meter-legend').innerText()).replace(/\s/g, ''), /1048575z1048576B/)
+        await checkMeter(1048575, 1048576, [1048575, 1], [1048575, 0])
+
+        await total.fill('1048575')
+        await click('Odbierz resztę')
+        await progress(100)
+        assert.match(await page.locator('.meter-legend').innerText(), /1 MiB z 1 MiB/)
+
+        await total.fill('10737418240')
+        await part.fill('4194304')
+        await click('Odbierz ostatnią')
+        await page.getByText('<0,1%', { exact: true }).waitFor()
+        await checkMeter(4194304, 10737418240, Array(16).fill(671088640), [...Array(15).fill(0), 4194304])
+
+        await total.fill('9223372036854775807')
+        await part.fill('9223372036854775806')
+        await click('Odbierz ostatnią')
+        await page.getByText('<0,1%', { exact: true }).waitFor()
+        await checkMeter(1n, 9223372036854775807n, [9223372036854775806n, 1n], [0n, 1n])
         await inspect(320)
         await click('Odbierz resztę')
         await progress(100)
-        await page.getByLabel('Rozmiar części w B').fill('0')
+        assert.match(await page.locator('.meter-legend').innerText(), /8 EiB/)
+        await total.fill('16384')
+        await part.fill('1')
+        await click('Odbierz resztę')
+        await progress(100)
+        await checkMeter(16384, 16384, Array(16).fill(1024))
+        await total.fill('16385')
+        await page.getByRole('alert').filter({ hasText: '16384' }).waitFor()
+        await part.fill('0')
         await page.getByRole('alert').filter({ hasText: 'dodatni' }).waitFor()
         await click('Przywróć przykład')
         await progress(0)

@@ -19,7 +19,7 @@
 | Wyliczenie liczby części i postępu | [TransferPlan](../src/BlobChatStorage.Core/Models/TransferPlan.cs) |
 | Interfejs HTTP | [Trasy i rejestracje](../src/BlobChatStorage.Api/Program.cs) i [odpowiedzi transferu](../src/BlobChatStorage.Api/TransferResponses.cs) |
 | Trwały zapis | [Części](../src/BlobChatStorage.Core/Services/SqliteChunkedUploadService.cs) i [gotowe pliki](../src/BlobChatStorage.Core/Services/SqliteBlobService.cs) |
-| Widok offline w MAUI i w przeglądarce | [Wspólny kalkulator](../src/BlobChatStorage.UI/TransferPlanner.razor) |
+| Widok offline w MAUI i w przeglądarce | [Wspólny kalkulator](../src/BlobChatStorage.UI/TransferPlanner.razor) · [Próba na Androidzie](ANDROID.md#po-polsku) |
 
 ## Wcześniejsze materiały
 
