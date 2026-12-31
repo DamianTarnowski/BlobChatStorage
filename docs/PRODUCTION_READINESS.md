@@ -150,7 +150,7 @@
 ## 🔧 Deployment Checklist
 
 ### Required Environment:
-- [ ] .NET 9 Runtime installed
+- [ ] .NET 11 Runtime installed
 - [ ] SQLite/PostgreSQL database
 - [ ] File system permissions dla storage directory
 - [ ] Network firewall configured (ports 80, 443, 5000)
@@ -167,7 +167,7 @@
 ### Configuration dla mikr.us:
 ```bash
 # 1. Setup domain & DNS
-# 2. Install .NET 9
+# 2. Install .NET 11
 # 3. Setup systemd service
 # 4. Configure Nginx SSL termination  
 # 5. Setup automated backups

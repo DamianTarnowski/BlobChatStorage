@@ -1,7 +1,7 @@
 # Deployment Guide (Production)
 
 ## Wymagania
-- .NET 9 Runtime/SDK
+- .NET 11 Runtime/SDK
 - Reverse proxy (Nginx/Traefik) z TLS
 - Trwały storage na pliki (RW)
 - Opcjonalnie: Redis, Prometheus, OpenTelemetry Collector, ClamAV

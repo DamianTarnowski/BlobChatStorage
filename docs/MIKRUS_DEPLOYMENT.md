@@ -44,7 +44,7 @@ apt update && apt upgrade -y
 apt install -y curl wget unzip nginx certbot python3-certbot-nginx
 ```
 
-### 2. Install .NET 9 Runtime
+### 2. Install .NET 11 Runtime
 
 ```bash
 # Add Microsoft repository
@@ -52,9 +52,9 @@ wget https://packages.microsoft.com/config/ubuntu/22.04/packages-microsoft-prod.
 dpkg -i packages-microsoft-prod.deb
 rm packages-microsoft-prod.deb
 
-# Install .NET 9
+# Install .NET 11
 apt update
-apt install -y dotnet-runtime-9.0 aspnetcore-runtime-9.0
+apt install -y dotnet-runtime-11.0 aspnetcore-runtime-11.0
 
 # Verify installation
 dotnet --version

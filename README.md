@@ -1,6 +1,6 @@
 # Blob Chat Storage
 
-Własny serwis blob storage dla aplikacji czatowych w .NET 9.
+Własny serwis blob storage dla aplikacji czatowych w .NET 11.
 
 ## 🎯 Pełna Wizja Projektu
 
