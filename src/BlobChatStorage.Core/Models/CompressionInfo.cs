@@ -18,7 +18,7 @@ public class CompressionInfo
     
     // Performance metrics
     public TimeSpan ProcessingTime { get; set; }
-    public string ProcessorUsed { get; set; } = string.Empty; // "ImageSharp", "FFmpeg", "Custom"
+    public string ProcessorUsed { get; set; } = string.Empty; // "Kadr", "FFmpeg", "Custom"
 
     // Video-specific metadata (for multi-bitrate variants)
     public int? Width { get; set; }

@@ -2,9 +2,6 @@ using Microsoft.EntityFrameworkCore;
 using BlobChatStorage.Core.Data;
 using BlobChatStorage.Core.Services;
 using BlobChatStorage.Core.Models;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.PixelFormats;
-using SixLabors.ImageSharp.Processing;
 
 namespace BlobChatStorage.Core.Tests.Services;
 
@@ -97,7 +94,7 @@ public class CompressionServiceTests : IDisposable
         Assert.True(File.Exists(result.FilePath));
         Assert.True(result.CompressedSize > 0);
         Assert.True(result.CompressionRatio > 0 && result.CompressionRatio <= 1);
-        Assert.Equal("ImageSharp", result.ProcessorUsed);
+        Assert.Equal("Kadr", result.ProcessorUsed);
     }
 
     [Fact]
@@ -228,14 +225,38 @@ public class CompressionServiceTests : IDisposable
         Assert.Contains(CompressionType.WebP, stats.CompressionTypeStats.Keys);
     }
 
+    [Fact]
+    public async Task CompressAsync_UnsupportedFormat_ShouldFailWithReason()
+    {
+        var filePath = Path.Combine(_tempStoragePath, "phone.jpg");
+        await File.WriteAllBytesAsync(filePath, TestImages.HeicHeader);
+
+        var result = await _service.CompressAsync("blob", filePath, "phone.jpg");
+
+        Assert.NotNull(result);
+        Assert.Equal(CompressionStatus.Failed, result.Status);
+        Assert.StartsWith("NotSupported", result.ErrorMessage);
+        Assert.False(File.Exists(result.FilePath));
+    }
+
+    [Fact]
+    public async Task CompressAsync_AnimatedGif_ShouldFailInsteadOfLosingFrames()
+    {
+        var filePath = Path.Combine(_tempStoragePath, "animated.gif");
+        await File.WriteAllBytesAsync(filePath, TestImages.AnimatedGif);
+
+        var result = await _service.CompressAsync("blob", filePath, "animated.gif");
+
+        Assert.NotNull(result);
+        Assert.Equal(CompressionStatus.Failed, result.Status);
+        Assert.Contains("Animated", result.ErrorMessage);
+    }
+
     private async Task<string> CreateTestImageAsync(int width, int height, string fileName)
     {
         var filePath = Path.Combine(_tempStoragePath, fileName);
         
-        using var image = new Image<Rgba32>(width, height);
-        image.Mutate(x => x.BackgroundColor(Color.LightBlue));
-
-        await image.SaveAsJpegAsync(filePath);
+        await File.WriteAllBytesAsync(filePath, TestImages.Bmp(width, height));
         return filePath;
     }
 

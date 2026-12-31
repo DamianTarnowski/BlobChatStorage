@@ -2,9 +2,6 @@ using Microsoft.EntityFrameworkCore;
 using BlobChatStorage.Core.Data;
 using BlobChatStorage.Core.Services;
 using BlobChatStorage.Core.Models;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.Formats.Png;
-using SixLabors.ImageSharp.Processing;
 
 namespace BlobChatStorage.Core.Tests.Services;
 
@@ -54,14 +51,9 @@ public class ThumbnailServiceTests : IDisposable
         var blobId = "blob123";
         var fileName = "test.png";
         
-        // Create a test image (100x100 PNG)
+        // Create a test image (100x100; Kadr recognises the format by content, not by name)
         var imagePath = Path.Combine(_tempStoragePath, "test-image.png");
-        using (var image = new Image<SixLabors.ImageSharp.PixelFormats.Rgba32>(100, 100))
-        {
-            // Fill with red color for testing
-            image.Mutate(x => x.BackgroundColor(SixLabors.ImageSharp.Color.Red));
-            await image.SaveAsPngAsync(imagePath);
-        }
+        await File.WriteAllBytesAsync(imagePath, TestImages.Bmp(100, 100));
 
         // Act
         var thumbnails = await _service.GenerateThumbnailsAsync(blobId, imagePath, fileName);
@@ -78,13 +70,8 @@ public class ThumbnailServiceTests : IDisposable
         Assert.True(File.Exists(medium.FilePath));
         Assert.True(File.Exists(large.FilePath));
         
-        // Verify sizes (100x100 image upscaled to target dimensions)
-        Assert.Equal(150, small.Width);  // Upscaled to Small size (150px)
-        Assert.Equal(150, small.Height);
-        Assert.Equal(400, medium.Width); // Upscaled to Medium size (400px)
-        Assert.Equal(400, medium.Height);
-        Assert.Equal(800, large.Width);  // Upscaled to Large size (800px)
-        Assert.Equal(800, large.Height);
+        // A small image keeps its size, it is never enlarged
+        Assert.All(thumbnails, t => Assert.Equal((100, 100), (t.Width, t.Height)));
         
         // Verify content type
         Assert.All(thumbnails, t => Assert.Equal("image/webp", t.ContentType));
@@ -101,25 +88,16 @@ public class ThumbnailServiceTests : IDisposable
         var blobId = "blob123";
         var fileName = "small.png";
         
-        // Create a very small test image (50x50 PNG)
+        // Create a very small test image (50x50)
         var imagePath = Path.Combine(_tempStoragePath, "small-image.png");
-        using (var image = new Image<SixLabors.ImageSharp.PixelFormats.Rgba32>(50, 50))
-        {
-            image.Mutate(x => x.BackgroundColor(SixLabors.ImageSharp.Color.Blue));
-            await image.SaveAsPngAsync(imagePath);
-        }
+        await File.WriteAllBytesAsync(imagePath, TestImages.Bmp(50, 50));
 
         // Act
         var thumbnails = await _service.GenerateThumbnailsAsync(blobId, imagePath, fileName);
 
         // Assert
-        // Should still create 3 thumbnails but won't upscale
         Assert.Equal(3, thumbnails.Count);
-        
-        var small = thumbnails.First(t => t.Size == ThumbnailSize.Small);
-        // Service upscales images to target size
-        Assert.Equal(150, small.Width);
-        Assert.Equal(150, small.Height);
+        Assert.All(thumbnails, t => Assert.Equal((50, 50), (t.Width, t.Height)));
     }
 
     [Fact]
@@ -130,10 +108,7 @@ public class ThumbnailServiceTests : IDisposable
         var fileName = "test.png";
         
         var imagePath = Path.Combine(_tempStoragePath, "test-image.png");
-        using (var image = new Image<SixLabors.ImageSharp.PixelFormats.Rgba32>(100, 100))
-        {
-            await image.SaveAsPngAsync(imagePath);
-        }
+        await File.WriteAllBytesAsync(imagePath, TestImages.Bmp(100, 100));
         
         await _service.GenerateThumbnailsAsync(blobId, imagePath, fileName);
 
@@ -167,10 +142,7 @@ public class ThumbnailServiceTests : IDisposable
         var fileName = "test.png";
         
         var imagePath = Path.Combine(_tempStoragePath, "test-image.png");
-        using (var image = new Image<SixLabors.ImageSharp.PixelFormats.Rgba32>(100, 100))
-        {
-            await image.SaveAsPngAsync(imagePath);
-        }
+        await File.WriteAllBytesAsync(imagePath, TestImages.Bmp(100, 100));
         
         await _service.GenerateThumbnailsAsync(blobId, imagePath, fileName);
 
@@ -193,10 +165,7 @@ public class ThumbnailServiceTests : IDisposable
         var fileName = "test.png";
         
         var imagePath = Path.Combine(_tempStoragePath, "test-image.png");
-        using (var image = new Image<SixLabors.ImageSharp.PixelFormats.Rgba32>(100, 100))
-        {
-            await image.SaveAsPngAsync(imagePath);
-        }
+        await File.WriteAllBytesAsync(imagePath, TestImages.Bmp(100, 100));
         
         var thumbnails = await _service.GenerateThumbnailsAsync(blobId, imagePath, fileName);
 
@@ -245,6 +214,72 @@ public class ThumbnailServiceTests : IDisposable
         
         // Should return empty list for invalid image files
         Assert.Empty(result);
+    }
+
+    [Fact]
+    public async Task GenerateThumbnailsAsync_LargeImage_ShouldFitInsideEverySize()
+    {
+        var imagePath = Path.Combine(_tempStoragePath, "large.bmp");
+        await File.WriteAllBytesAsync(imagePath, TestImages.Bmp(1200, 600));
+
+        var thumbnails = await _service.GenerateThumbnailsAsync("blob123", imagePath, "large.bmp");
+
+        Assert.Equal([(150, 75), (400, 200), (800, 400)], thumbnails.Select(t => (t.Width, t.Height)));
+        Assert.All(thumbnails, t => Assert.Equal(new FileInfo(t.FilePath).Length, t.FileSize));
+    }
+
+    [Fact]
+    public async Task GenerateThumbnailsAsync_ExistingThumbnail_ShouldBeKeptAndOnlyMissingMade()
+    {
+        var imagePath = Path.Combine(_tempStoragePath, "large.bmp");
+        await File.WriteAllBytesAsync(imagePath, TestImages.Bmp(1200, 600));
+        var medium = await _service.GenerateThumbnailAsync("blob123", imagePath, new ThumbnailGenerationOptions { Size = ThumbnailSize.Medium });
+        Assert.NotNull(medium);
+
+        var thumbnails = await _service.GenerateThumbnailsAsync("blob123", imagePath, "large.bmp");
+
+        Assert.Equal([ThumbnailSize.Small, ThumbnailSize.Medium, ThumbnailSize.Large], thumbnails.Select(t => t.Size));
+        Assert.Equal(medium.Id, thumbnails[1].Id);
+        Assert.Equal(3, await _context.Thumbnails.CountAsync());
+    }
+
+    [Fact]
+    public async Task GenerateThumbnailsAsync_ExifOrientation_ShouldTurnImageUpright()
+    {
+        // The camera was held upright: 1200x600 pixels and orientation 6
+        var imagePath = Path.Combine(_tempStoragePath, "phone.jpg");
+        await File.WriteAllBytesAsync(imagePath, TestImages.JpegWithOrientation(1200, 600, 6));
+
+        var thumbnails = await _service.GenerateThumbnailsAsync("blob123", imagePath, "phone.jpg");
+
+        Assert.Equal([(75, 150), (200, 400), (400, 800)], thumbnails.Select(t => (t.Width, t.Height)));
+    }
+
+    [Theory]
+    [InlineData("jpeg", "image/jpeg", 0xFF)]
+    [InlineData("png", "image/png", 0x89)]
+    [InlineData("webp", "image/webp", (byte)'R')]
+    public async Task GenerateThumbnailAsync_OutputFormat_ShouldMatchContentType(string format, string contentType, byte firstByte)
+    {
+        var imagePath = Path.Combine(_tempStoragePath, "image.bmp");
+        await File.WriteAllBytesAsync(imagePath, TestImages.Bmp(500, 500));
+
+        var thumbnail = await _service.GenerateThumbnailAsync("blob123", imagePath, new ThumbnailGenerationOptions { OutputFormat = format });
+
+        Assert.NotNull(thumbnail);
+        Assert.Equal(contentType, thumbnail.ContentType);
+        Assert.Equal(firstByte, (await File.ReadAllBytesAsync(thumbnail.FilePath))[0]);
+    }
+
+    [Fact]
+    public async Task GenerateThumbnailsAsync_UnsupportedFormat_ShouldReturnEmptyList()
+    {
+        // HEIC is recognised, but Kadr does not read it
+        var imagePath = Path.Combine(_tempStoragePath, "phone.jpg");
+        await File.WriteAllBytesAsync(imagePath, TestImages.HeicHeader);
+
+        Assert.Empty(await _service.GenerateThumbnailsAsync("blob123", imagePath, "phone.jpg"));
+        Assert.Empty(await _context.Thumbnails.ToListAsync());
     }
 
     public void Dispose()

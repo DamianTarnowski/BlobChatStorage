@@ -1,9 +1,7 @@
 using BlobChatStorage.Core.Data;
 using BlobChatStorage.Core.Models;
+using Kadr;
 using Microsoft.EntityFrameworkCore;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.Processing;
-using SixLabors.ImageSharp.Formats.Webp;
 using System.Diagnostics;
 using System.IO.Compression;
 
@@ -74,6 +72,7 @@ public class CompressionService : ICompressionService
 
             // Perform compression based on type
             bool success;
+            string? error = null;
             if (compressionType == CompressionType.VideoOptimization && options.VideoBitrates?.Length > 1)
             {
                 // Multi-bitrate: wygeneruj kilka wariantów i zapisz każdy jako osobny CompressionInfo
@@ -87,7 +86,7 @@ public class CompressionService : ICompressionService
             {
                 success = compressionType switch
                 {
-                    CompressionType.WebP => await CompressToWebPAsync(filePath, compressionInfo.FilePath, options),
+                    CompressionType.WebP => (error = await CompressToWebPAsync(filePath, compressionInfo.FilePath, options)) is null,
                     CompressionType.TextCompression => await CompressTextAsync(filePath, compressionInfo.FilePath),
                     CompressionType.VideoOptimization => await CompressVideoAsync(filePath, compressionInfo.FilePath, options),
                     CompressionType.DocumentOptimization => await CompressDocumentAsync(filePath, compressionInfo.FilePath, options),
@@ -105,7 +104,9 @@ public class CompressionService : ICompressionService
             else
             {
                 compressionInfo.Status = CompressionStatus.Failed;
-                compressionInfo.ErrorMessage = "Compression failed - no output file generated";
+                if (error != null)
+                    Console.WriteLine($"WebP compression error: {filePath}: {error}");
+                compressionInfo.ErrorMessage = error ?? "Compression failed - no output file generated";
             }
         }
         catch (Exception ex)
@@ -208,27 +209,37 @@ public class CompressionService : ICompressionService
         }
     }
 
-    private async Task<bool> CompressToWebPAsync(string inputPath, string outputPath, CompressionOptions options)
+    /// <summary>Null, gdy plik powstał, a w przeciwnym razie powód, dla którego go nie ma.</summary>
+    private static async Task<string?> CompressToWebPAsync(string inputPath, string outputPath, CompressionOptions options)
     {
         try
         {
-            using var image = await Image.LoadAsync(inputPath);
-            
-            var encoder = new WebpEncoder
+            await using var input = File.OpenRead(inputPath);
+            var request = new PhotoRequest
             {
                 Quality = options.Quality,
-                Method = WebpEncodingMethod.BestQuality,
-                UseAlphaCompression = true,
-                FileFormat = options.WebPLossless ? WebpFileFormatType.Lossless : WebpFileFormatType.Lossy
+                Output = options.WebPLossless ? PhotoOutput.WebPLossless : PhotoOutput.WebP
             };
 
-            await image.SaveAsWebpAsync(outputPath, encoder);
-            return true;
+            switch (await Photo.ProcessAsync(input, request, PhotoSettings.Limits))
+            {
+                // Kadr preview.5 zapisuje tylko pierwszą klatkę, a skompresowany plik ma zastąpić cały oryginał.
+                // Od preview.6 zamiast tej gałęzi wystarczy KeepAnimation = true w żądaniu.
+                case PhotoResult.Done { Source.Format: not (PhotoFormat.Jpeg or PhotoFormat.Bmp) }
+                    when Photo.Inspect(await File.ReadAllBytesAsync(inputPath)) is { IsAnimated: true }:
+                    return "Animated images are not compressed, because only the first frame would be left";
+                case PhotoResult.Done photo:
+                    await File.WriteAllBytesAsync(outputPath, photo.Bytes);
+                    return null;
+                case PhotoResult.Rejected rejected:
+                    return $"{rejected.Reason}: {rejected.Message}";
+                default:
+                    return "Unknown result";
+            }
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"WebP compression error: {ex.Message}");
-            return false;
+            return ex.Message;
         }
     }
 
@@ -383,7 +394,7 @@ public class CompressionService : ICompressionService
     {
         return compressionType switch
         {
-            CompressionType.WebP => "ImageSharp",
+            CompressionType.WebP => "Kadr",
             CompressionType.VideoOptimization => "FFmpeg", // Future
             CompressionType.DocumentOptimization => "Custom", // Future
             CompressionType.TextCompression => "GZip",

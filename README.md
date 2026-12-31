@@ -42,7 +42,7 @@ Budujemy zaawansowany blob storage z funkcjami dedykowanymi dla czatów:
 - Wydajne indeksy na ChatId, CreatedAt, Status, BlobId
 - Relacje FK między sesjami/kawałkami i blobami/miniaturkami
 - Automatyczna migracja przy starcie
-- **SixLabors.ImageSharp** do przetwarzania obrazów
+- **Kadr** do przetwarzania obrazów
 
 ✅ **REST API**
 - `POST /upload` - przesyłanie pliku (z parametrem chatId)

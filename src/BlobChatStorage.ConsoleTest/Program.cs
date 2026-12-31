@@ -4,9 +4,7 @@ using System.Net.Http;
 using System.Net.Http.Json;
 using System.Text.Json.Serialization;
 using System.Threading.Tasks;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.PixelFormats;
-using SixLabors.ImageSharp.Processing;
+using Kadr;
 using Microsoft.AspNetCore.SignalR.Client;
 
 namespace BlobChatStorage.ConsoleTest
@@ -764,32 +762,8 @@ namespace BlobChatStorage.ConsoleTest
             {
                 // Wygeneruj prosty obraz testowy (JPEG 400x300) bez zależności Drawing/Fonts
                 imagePath = System.IO.Path.Combine(System.IO.Directory.GetCurrentDirectory(), "test_image.jpg");
-                using var img = new Image<Rgba32>(400, 300);
-                img.ProcessPixelRows(accessor =>
-                {
-                    for (int y = 0; y < accessor.Height; y++)
-                    {
-                        var row = accessor.GetRowSpan(y);
-                        for (int x = 0; x < row.Length; x++)
-                        {
-                            // tło: jasny niebieski
-                            row[x] = new Rgba32(173, 216, 230);
-                        }
-                    }
-                });
-                // czerwony prostokąt 100x100 od (50,50)
-                img.ProcessPixelRows(accessor =>
-                {
-                    for (int y = 50; y < 150 && y < accessor.Height; y++)
-                    {
-                        var row = accessor.GetRowSpan(y);
-                        for (int x = 50; x < 150 && x < row.Length; x++)
-                        {
-                            row[x] = new Rgba32(255, 0, 0);
-                        }
-                    }
-                });
-                await img.SaveAsJpegAsync(imagePath);
+                var photo = (PhotoResult.Done)Photo.Process(CreateBmp(400, 300), new PhotoRequest { Output = PhotoOutput.Jpeg });
+                await System.IO.File.WriteAllBytesAsync(imagePath, photo.Bytes);
             }
 
             using var content = new MultipartFormDataContent();
@@ -825,6 +799,27 @@ namespace BlobChatStorage.ConsoleTest
             // Pobierz miniaturkę Small
             var smallThumbResp = await _httpClient.GetAsync($"/thumbnails/{blobId}/Small");
             Console.WriteLine($"Small thumbnail status: {smallThumbResp.StatusCode}; bytes: {(smallThumbResp.IsSuccessStatusCode ? (await smallThumbResp.Content.ReadAsByteArrayAsync()).Length : 0)}");
+        }
+
+        /// <summary>Jasnoniebieska bitmapa 24-bitowa z czerwonym kwadratem 100x100 od (50,50). Szerokość musi być podzielna przez 4.</summary>
+        private static byte[] CreateBmp(int width, int height)
+        {
+            var bmp = new byte[54 + width * height * 3];
+            "BM"u8.CopyTo(bmp);
+            BitConverter.TryWriteBytes(bmp.AsSpan(2), bmp.Length);
+            bmp[10] = 54; // początek pikseli
+            bmp[14] = 40; // długość nagłówka
+            BitConverter.TryWriteBytes(bmp.AsSpan(18), width);
+            BitConverter.TryWriteBytes(bmp.AsSpan(22), -height); // minus: wiersze od góry
+            bmp[26] = 1;
+            bmp[28] = 24; // bity na piksel
+            for (int i = 0; i < width * height; i++)
+            {
+                var red = i % width is >= 50 and < 150 && i / width is >= 50 and < 150;
+                ReadOnlySpan<byte> bgr = red ? [0, 0, 255] : [230, 216, 173];
+                bgr.CopyTo(bmp.AsSpan(54 + i * 3));
+            }
+            return bmp;
         }
 
         private static string? FindFileUpwards(string fileName)

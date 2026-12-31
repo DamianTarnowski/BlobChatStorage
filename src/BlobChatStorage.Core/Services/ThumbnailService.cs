@@ -1,7 +1,4 @@
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.Processing;
-using SixLabors.ImageSharp.Formats.Webp;
-using SixLabors.ImageSharp.Formats.Jpeg;
+using Kadr;
 using BlobChatStorage.Core.Models;
 using BlobChatStorage.Core.Data;
 using Microsoft.EntityFrameworkCore;
@@ -25,181 +22,146 @@ public class ThumbnailService : IThumbnailService
         if (!SupportsThumbnails(fileName))
             return new List<ThumbnailInfo>();
 
-        var thumbnails = new List<ThumbnailInfo>();
-
         // Generuj domyślnie 3 rozmiary (Small/Medium/Large) – Tiny (LQIP) generujemy osobno, by nie łamać testów
-        var sizes = new[] { ThumbnailSize.Small, ThumbnailSize.Medium, ThumbnailSize.Large };
-        
-        foreach (var size in sizes)
+        ThumbnailSize[] sizes = [ThumbnailSize.Small, ThumbnailSize.Medium, ThumbnailSize.Large];
+
+        return await GenerateAsync(blobId, filePath, [.. sizes.Select(size => new ThumbnailGenerationOptions
         {
-            var options = new ThumbnailGenerationOptions
-            {
-                Size = size,
-                Quality = size == ThumbnailSize.Small ? 75 : 85,
-                OutputFormat = "webp"
-            };
-
-            var thumbnail = await GenerateThumbnailAsync(blobId, filePath, options);
-            if (thumbnail != null)
-            {
-                thumbnails.Add(thumbnail);
-            }
-        }
-
-        return thumbnails;
+            Size = size,
+            Quality = size == ThumbnailSize.Small ? 75 : 85,
+            OutputFormat = "webp"
+        })]);
     }
 
     public async Task<ThumbnailInfo?> GenerateThumbnailAsync(string blobId, string filePath, ThumbnailGenerationOptions options)
     {
+        return (await GenerateAsync(blobId, filePath, [options])).FirstOrDefault();
+    }
+
+    /// <summary>Miniatury w kolejności <paramref name="options"/>. Rozmiary, których nie da się zrobić, są pominięte, a powód jest w logu.</summary>
+    private async Task<List<ThumbnailInfo>> GenerateAsync(string blobId, string filePath, ThumbnailGenerationOptions[] options)
+    {
+        var thumbnails = new List<ThumbnailInfo>();
         try
         {
             if (!File.Exists(filePath))
-                return null;
+                return thumbnails;
 
-            // Sprawdź czy miniaturka już istnieje
-            var existingThumbnail = await _context.Set<ThumbnailInfo>()
-                .FirstOrDefaultAsync(t => t.BlobId == blobId && t.Size == options.Size);
-            
-            if (existingThumbnail != null)
-                return existingThumbnail;
+            // Miniatur, które już istnieją, nie liczymy drugi raz
+            var sizes = options.Select(o => o.Size).ToArray();
+            thumbnails = await _context.Set<ThumbnailInfo>()
+                .Where(t => t.BlobId == blobId && sizes.Contains(t.Size))
+                .ToListAsync();
+            var missing = options.Where(o => thumbnails.All(t => t.Size != o.Size)).ToArray();
 
-            // Obsługa wideo: generuj klatkę podglądową przez ffmpeg
-            if (filePath.IsVideoFile())
+            if (missing.Length > 0)
             {
-                var videoThumbId = Guid.NewGuid().ToString();
-                var videoThumbPath = GetThumbnailPath(blobId, options.Size, options.OutputFormat);
-                Directory.CreateDirectory(Path.GetDirectoryName(videoThumbPath)!);
+                Directory.CreateDirectory(Path.Combine(_thumbnailsPath, blobId));
 
-                var maxSize = (int)options.Size;
-                var scaleFilter = $"scale='{maxSize}:-2'"; // zachowaj proporcje, wysokość parzysta
-                var ffmpegArgs = $"-y -ss 00:00:01 -i \"{filePath}\" -vframes 1 -vf {scaleFilter} \"{videoThumbPath}\"";
+                var created = filePath.IsVideoFile()
+                    ? await CreateFromVideoAsync(blobId, filePath, missing)
+                    : await CreateFromImageAsync(blobId, filePath, missing);
 
-                var psi = new System.Diagnostics.ProcessStartInfo
-                {
-                    FileName = "ffmpeg",
-                    Arguments = ffmpegArgs,
-                    UseShellExecute = false,
-                    RedirectStandardError = true,
-                    RedirectStandardOutput = true,
-                    CreateNoWindow = true
-                };
-                using var proc = new System.Diagnostics.Process { StartInfo = psi };
-                proc.Start();
-                var _ = await proc.StandardError.ReadToEndAsync();
-                await proc.WaitForExitAsync();
-
-                if (proc.ExitCode == 0 && File.Exists(videoThumbPath))
-                {
-                    var thumbnailInfoVideo = new ThumbnailInfo
-                    {
-                        Id = videoThumbId,
-                        BlobId = blobId,
-                        Size = options.Size,
-                        // Wymiary nieznane bez dodatkowego odczytu obrazu – wczytamy plik aby odczytać wymiary
-                        Width = 0,
-                        Height = 0,
-                        FilePath = videoThumbPath,
-                        FileSize = new FileInfo(videoThumbPath).Length,
-                        ContentType = GetContentType(options.OutputFormat),
-                        CreatedAt = DateTime.UtcNow
-                    };
-
-                    // Odczytaj wymiary wygenerowanej klatki
-                    using (var img = await Image.LoadAsync(videoThumbPath))
-                    {
-                        thumbnailInfoVideo.Width = img.Width;
-                        thumbnailInfoVideo.Height = img.Height;
-                    }
-
-                    _context.Set<ThumbnailInfo>().Add(thumbnailInfoVideo);
-                    await _context.SaveChangesAsync();
-                    return thumbnailInfoVideo;
-                }
-
-                return null;
+                _context.Set<ThumbnailInfo>().AddRange(created);
+                await _context.SaveChangesAsync();
+                thumbnails.AddRange(created);
             }
-
-            // Użyj strumienia i sprawdź podstawowe właściwości pliku dla lepszego diagnostyku
-            var fi = new FileInfo(filePath);
-            if (fi.Length == 0)
-            {
-                Console.WriteLine($"Błąd generowania miniaturki: plik pusty: {filePath}");
-                return null;
-            }
-
-            await using var input = File.OpenRead(filePath);
-            using var image = await Image.LoadAsync(input);
-            
-            var thumbnailId = Guid.NewGuid().ToString();
-            var thumbnailPath = GetThumbnailPath(blobId, options.Size, options.OutputFormat);
-            
-            // Stwórz katalog jeśli nie istnieje
-            Directory.CreateDirectory(Path.GetDirectoryName(thumbnailPath)!);
-
-            // Oblicz nowe wymiary zachowując proporcje
-            var (newWidth, newHeight) = CalculateThumbnailSize(
-                image.Width, 
-                image.Height, 
-                (int)options.Size, 
-                options.PreserveAspectRatio);
-
-            // Usuń EXIF/metadata dla prywatności
-            try { image.Metadata.ExifProfile = null; } catch { }
-
-            // Zmień rozmiar obrazu
-            image.Mutate(x => x.Resize(newWidth, newHeight));
-
-            // Zapisz miniaturkę w odpowiednim formacie
-            switch (options.OutputFormat.ToLowerInvariant())
-            {
-                case "webp":
-                    await image.SaveAsWebpAsync(thumbnailPath, new WebpEncoder 
-                    { 
-                        Quality = options.Quality 
-                    });
-                    break;
-                case "jpeg":
-                case "jpg":
-                    await image.SaveAsJpegAsync(thumbnailPath, new JpegEncoder 
-                    { 
-                        Quality = options.Quality 
-                    });
-                    break;
-                default:
-                    await image.SaveAsWebpAsync(thumbnailPath, new WebpEncoder 
-                    { 
-                        Quality = options.Quality 
-                    });
-                    break;
-            }
-
-            // Stwórz info o miniaturce
-            var thumbnailInfo = new ThumbnailInfo
-            {
-                Id = thumbnailId,
-                BlobId = blobId,
-                Size = options.Size,
-                Width = newWidth,
-                Height = newHeight,
-                FilePath = thumbnailPath,
-                FileSize = new FileInfo(thumbnailPath).Length,
-                ContentType = GetContentType(options.OutputFormat),
-                CreatedAt = DateTime.UtcNow
-            };
-
-            // Zapisz do bazy danych
-            _context.Set<ThumbnailInfo>().Add(thumbnailInfo);
-            await _context.SaveChangesAsync();
-
-            return thumbnailInfo;
         }
         catch (Exception ex)
         {
             // Loguj błąd (w przyszłości dodamy ILogger)
             Console.WriteLine($"Błąd generowania miniaturki: {ex.Message}");
-            return null;
         }
+
+        return [.. thumbnails.OrderBy(t => Array.FindIndex(options, o => o.Size == t.Size))];
     }
+
+    /// <summary>Wszystkie rozmiary z jednego odczytu pliku. Kadr obraca według EXIF i usuwa metadane.</summary>
+    private async Task<List<ThumbnailInfo>> CreateFromImageAsync(string blobId, string filePath, ThumbnailGenerationOptions[] options)
+    {
+        await using var input = File.OpenRead(filePath);
+        var results = await Photo.ProcessManyAsync(input, options.Select(ToRequest), PhotoSettings.Limits);
+
+        var created = new List<ThumbnailInfo>();
+        foreach (var (option, result) in options.Zip(results))
+        {
+            if (result is PhotoResult.Done photo)
+            {
+                var path = GetThumbnailPath(blobId, option.Size, option.OutputFormat);
+                await File.WriteAllBytesAsync(path, photo.Bytes);
+                created.Add(CreateInfo(blobId, option, path, photo.Width, photo.Height));
+            }
+            else if (result is PhotoResult.Rejected rejected)
+            {
+                Console.WriteLine($"Nie da się zrobić miniaturki {option.Size} z {filePath}: {rejected.Reason}: {rejected.Message}");
+            }
+        }
+
+        return created;
+    }
+
+    private static PhotoRequest ToRequest(ThumbnailGenerationOptions options) => new()
+    {
+        Width = (int)options.Size,
+        Height = (int)options.Size,
+        // Bez zachowania proporcji wychodzi przycięty kwadrat: Kadr nie rozciąga obrazów
+        Fit = options.PreserveAspectRatio ? PhotoFit.Inside : PhotoFit.Cover,
+        Quality = options.Quality,
+        Output = options.OutputFormat.ToLowerInvariant() switch
+        {
+            "jpeg" or "jpg" => PhotoOutput.Jpeg,
+            "png" => PhotoOutput.Png,
+            _ => PhotoOutput.WebP
+        }
+    };
+
+    /// <summary>Klatka podglądowa filmu w każdym rozmiarze, przez ffmpeg.</summary>
+    private async Task<List<ThumbnailInfo>> CreateFromVideoAsync(string blobId, string filePath, ThumbnailGenerationOptions[] options)
+    {
+        var created = new List<ThumbnailInfo>();
+        foreach (var option in options)
+        {
+            var path = GetThumbnailPath(blobId, option.Size, option.OutputFormat);
+            var scaleFilter = $"scale='{(int)option.Size}:-2'"; // zachowaj proporcje, wysokość parzysta
+
+            var psi = new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = "ffmpeg",
+                Arguments = $"-y -ss 00:00:01 -i \"{filePath}\" -vframes 1 -vf {scaleFilter} \"{path}\"",
+                UseShellExecute = false,
+                RedirectStandardError = true,
+                RedirectStandardOutput = true,
+                CreateNoWindow = true
+            };
+            using var proc = new System.Diagnostics.Process { StartInfo = psi };
+            proc.Start();
+            await proc.StandardError.ReadToEndAsync();
+            await proc.WaitForExitAsync();
+
+            if (proc.ExitCode != 0 || !File.Exists(path))
+                continue;
+
+            if (Photo.Inspect(await File.ReadAllBytesAsync(path)) is { } frame)
+                created.Add(CreateInfo(blobId, option, path, frame.Width, frame.Height));
+            else
+                Console.WriteLine($"Błąd generowania miniaturki: nie da się odczytać klatki filmu {path}");
+        }
+
+        return created;
+    }
+
+    private static ThumbnailInfo CreateInfo(string blobId, ThumbnailGenerationOptions options, string path, int width, int height) => new()
+    {
+        Id = Guid.NewGuid().ToString(),
+        BlobId = blobId,
+        Size = options.Size,
+        Width = width,
+        Height = height,
+        FilePath = path,
+        FileSize = new FileInfo(path).Length,
+        ContentType = GetContentType(options.OutputFormat),
+        CreatedAt = DateTime.UtcNow
+    };
 
     public async Task<Stream?> GetThumbnailAsync(string blobId, ThumbnailSize size)
     {
@@ -251,19 +213,6 @@ public class ThumbnailService : IThumbnailService
     private string GetThumbnailPath(string blobId, ThumbnailSize size, string format)
     {
         return Path.Combine(_thumbnailsPath, blobId, $"{size.ToString().ToLowerInvariant()}.{format}");
-    }
-
-    private static (int width, int height) CalculateThumbnailSize(int originalWidth, int originalHeight, int maxSize, bool preserveAspectRatio)
-    {
-        if (!preserveAspectRatio)
-            return (maxSize, maxSize);
-
-        var ratio = Math.Min((double)maxSize / originalWidth, (double)maxSize / originalHeight);
-        
-        return (
-            (int)(originalWidth * ratio),
-            (int)(originalHeight * ratio)
-        );
     }
 
     private static string GetContentType(string format)
