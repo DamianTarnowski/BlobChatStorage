@@ -8,6 +8,10 @@ internal static class PhotoSettings
     /// <summary>
     /// Domyślne limity Kadru (64 mln pikseli, bok do 16 384), a plik do 50 MB, tak jak <see cref="Models.CompressionOptions.MaxFileSize"/>.
     /// </summary>
-    // TIFF (Kadr preview.6): dopisz na końcu .Accepting(PhotoFormat.Tiff)
     public static PhotoLimits Limits { get; } = PhotoLimits.Default with { MaxBytes = 50 * 1024 * 1024 };
+
+    /// <summary>
+    /// Miniaturka powstaje także z pierwszej strony skanu TIFF. Kompresja go nie przyjmuje, bo jej wynik zastępuje oryginał, a skan może mieć więcej stron.
+    /// </summary>
+    public static PhotoLimits ThumbnailLimits { get; } = Limits.Accepting(PhotoFormat.Tiff);
 }

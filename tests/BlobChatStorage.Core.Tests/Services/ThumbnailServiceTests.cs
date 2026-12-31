@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using BlobChatStorage.Core.Data;
 using BlobChatStorage.Core.Services;
 using BlobChatStorage.Core.Models;
+using Kadr;
 
 namespace BlobChatStorage.Core.Tests.Services;
 
@@ -269,6 +270,32 @@ public class ThumbnailServiceTests : IDisposable
         Assert.NotNull(thumbnail);
         Assert.Equal(contentType, thumbnail.ContentType);
         Assert.Equal(firstByte, (await File.ReadAllBytesAsync(thumbnail.FilePath))[0]);
+    }
+
+    [Theory]
+    [InlineData("webp", 2)]
+    [InlineData("jpeg", 1)]
+    public async Task GenerateThumbnailAsync_AnimatedGif_ShouldMoveOnlyAsWebP(string format, int frames)
+    {
+        var imagePath = Path.Combine(_tempStoragePath, "animated.gif");
+        await File.WriteAllBytesAsync(imagePath, TestImages.AnimatedGif);
+
+        var thumbnail = await _service.GenerateThumbnailAsync("blob123", imagePath, new ThumbnailGenerationOptions { OutputFormat = format });
+
+        Assert.NotNull(thumbnail);
+        Assert.Equal(frames, Photo.Inspect(await File.ReadAllBytesAsync(thumbnail.FilePath))!.Frames);
+    }
+
+    [Fact]
+    public async Task GenerateThumbnailsAsync_Tiff_ShouldShowFirstPage()
+    {
+        var imagePath = Path.Combine(_tempStoragePath, "scan.png"); // the content counts, not the extension
+        await File.WriteAllBytesAsync(imagePath, TestImages.Tiff);
+
+        var thumbnails = await _service.GenerateThumbnailsAsync("blob123", imagePath, "scan.png");
+
+        Assert.Equal(3, thumbnails.Count);
+        Assert.All(thumbnails, t => Assert.Equal((8, 8), (t.Width, t.Height)));
     }
 
     [Fact]

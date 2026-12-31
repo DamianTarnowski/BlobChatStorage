@@ -80,7 +80,7 @@ public class ThumbnailService : IThumbnailService
     private async Task<List<ThumbnailInfo>> CreateFromImageAsync(string blobId, string filePath, ThumbnailGenerationOptions[] options)
     {
         await using var input = File.OpenRead(filePath);
-        var results = await Photo.ProcessManyAsync(input, options.Select(ToRequest), PhotoSettings.Limits);
+        var results = await Photo.ProcessManyAsync(input, options.Select(ToRequest), PhotoSettings.ThumbnailLimits);
 
         var created = new List<ThumbnailInfo>();
         foreach (var (option, result) in options.Zip(results))
@@ -100,20 +100,26 @@ public class ThumbnailService : IThumbnailService
         return created;
     }
 
-    private static PhotoRequest ToRequest(ThumbnailGenerationOptions options) => new()
+    private static PhotoRequest ToRequest(ThumbnailGenerationOptions options)
     {
-        Width = (int)options.Size,
-        Height = (int)options.Size,
-        // Bez zachowania proporcji wychodzi przycięty kwadrat: Kadr nie rozciąga obrazów
-        Fit = options.PreserveAspectRatio ? PhotoFit.Inside : PhotoFit.Cover,
-        Quality = options.Quality,
-        Output = options.OutputFormat.ToLowerInvariant() switch
+        var output = options.OutputFormat.ToLowerInvariant() switch
         {
             "jpeg" or "jpg" => PhotoOutput.Jpeg,
             "png" => PhotoOutput.Png,
             _ => PhotoOutput.WebP
-        }
-    };
+        };
+        return new()
+        {
+            Width = (int)options.Size,
+            Height = (int)options.Size,
+            // Bez zachowania proporcji wychodzi przycięty kwadrat: Kadr nie rozciąga obrazów
+            Fit = options.PreserveAspectRatio ? PhotoFit.Inside : PhotoFit.Cover,
+            Quality = options.Quality,
+            Output = output,
+            // Animowany GIF ma animowaną miniaturkę. Umie to tylko WebP, w innych formatach zostaje pierwsza klatka.
+            KeepAnimation = output == PhotoOutput.WebP
+        };
+    }
 
     /// <summary>Klatka podglądowa filmu w każdym rozmiarze, przez ffmpeg.</summary>
     private async Task<List<ThumbnailInfo>> CreateFromVideoAsync(string blobId, string filePath, ThumbnailGenerationOptions[] options)

@@ -218,16 +218,16 @@ public class CompressionService : ICompressionService
             var request = new PhotoRequest
             {
                 Quality = options.Quality,
-                Output = options.WebPLossless ? PhotoOutput.WebPLossless : PhotoOutput.WebP
+                Output = options.WebPLossless ? PhotoOutput.WebPLossless : PhotoOutput.WebP,
+                KeepAnimation = true // skompresowany plik zastępuje cały oryginał
             };
 
             switch (await Photo.ProcessAsync(input, request, PhotoSettings.Limits))
             {
-                // Kadr preview.5 zapisuje tylko pierwszą klatkę, a skompresowany plik ma zastąpić cały oryginał.
-                // Od preview.6 zamiast tej gałęzi wystarczy KeepAnimation = true w żądaniu.
-                case PhotoResult.Done { Source.Format: not (PhotoFormat.Jpeg or PhotoFormat.Bmp) }
+                // Animacja GIF i WebP zostaje animacją. Z ruchomego PNG i AVIF Kadr bierze tylko pierwszą klatkę, więc takiego pliku nie zastępujemy.
+                case PhotoResult.Done { Frames: 1, Source.Format: PhotoFormat.Png or PhotoFormat.Avif }
                     when Photo.Inspect(await File.ReadAllBytesAsync(inputPath)) is { IsAnimated: true }:
-                    return "Animated images are not compressed, because only the first frame would be left";
+                    return "Animated PNG and AVIF images are not compressed, because only the first frame would be left";
                 case PhotoResult.Done photo:
                     await File.WriteAllBytesAsync(outputPath, photo.Bytes);
                     return null;

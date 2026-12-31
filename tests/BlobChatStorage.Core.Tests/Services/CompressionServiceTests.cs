@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using BlobChatStorage.Core.Data;
 using BlobChatStorage.Core.Services;
 using BlobChatStorage.Core.Models;
+using Kadr;
 
 namespace BlobChatStorage.Core.Tests.Services;
 
@@ -240,7 +241,7 @@ public class CompressionServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task CompressAsync_AnimatedGif_ShouldFailInsteadOfLosingFrames()
+    public async Task CompressAsync_AnimatedGif_ShouldKeepEveryFrame()
     {
         var filePath = Path.Combine(_tempStoragePath, "animated.gif");
         await File.WriteAllBytesAsync(filePath, TestImages.AnimatedGif);
@@ -248,8 +249,35 @@ public class CompressionServiceTests : IDisposable
         var result = await _service.CompressAsync("blob", filePath, "animated.gif");
 
         Assert.NotNull(result);
+        Assert.Equal(CompressionStatus.Completed, result.Status);
+        var info = Photo.Inspect(await File.ReadAllBytesAsync(result.FilePath));
+        Assert.Equal((PhotoFormat.WebP, 2), (info!.Format, info.Frames));
+    }
+
+    [Fact]
+    public async Task CompressAsync_AnimatedPng_ShouldFailInsteadOfLosingFrames()
+    {
+        var filePath = Path.Combine(_tempStoragePath, "animated.png");
+        await File.WriteAllBytesAsync(filePath, TestImages.AnimatedPng);
+
+        var result = await _service.CompressAsync("blob", filePath, "animated.png");
+
+        Assert.NotNull(result);
         Assert.Equal(CompressionStatus.Failed, result.Status);
         Assert.Contains("Animated", result.ErrorMessage);
+    }
+
+    [Fact]
+    public async Task CompressAsync_Tiff_ShouldFailInsteadOfLosingPages()
+    {
+        var filePath = Path.Combine(_tempStoragePath, "scan.png"); // liczy się zawartość, nie rozszerzenie
+        await File.WriteAllBytesAsync(filePath, TestImages.Tiff);
+
+        var result = await _service.CompressAsync("blob", filePath, "scan.png");
+
+        Assert.NotNull(result);
+        Assert.Equal(CompressionStatus.Failed, result.Status);
+        Assert.Contains("FormatNotAllowed", result.ErrorMessage);
     }
 
     private async Task<string> CreateTestImageAsync(int width, int height, string fileName)
